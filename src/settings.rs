@@ -36,7 +36,6 @@ impl App {
                 ("What does Possible conflict mean?", "Two enabled mods replace the same file. In Installed Mods, click Reorder mods and move the mod you want to use above the other. Save and restart the game. If problems persist, open Review mods and disable one of them."),
                 ("What does Repair change?", "Repair applies compatible game changes to a local copy of the mod. Undo Repair selects the original. Both changes take effect on the next modded launch. If a new patch or a conflict makes the repair inactive, the manager uses the original. You can disable the mod until the author updates it."),
                 ("How do I fix an Error?", "Open Review mods. Restore the missing file or install and enable the required mod. If you cannot do that, disable the affected mod."),
-                ("How can I test changes safely?", "In Settings, duplicate your profile. Select the copy before you change which mods are enabled."),
             ] {
                 ui.collapsing(RichText::new(question).size(15.0), |ui| {
                     ui.add(egui::Label::new(answer).wrap());

@@ -10,8 +10,8 @@ from xml.etree import ElementTree as ET
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT.parent / "crygups-vindicta-crosshair"))
-from build import compile_layout, resource, resource_blocks, write_vpk
+sys.path.insert(0, str(ROOT.parent / "deadlock-mods"))
+from panorama import compile_layout, resource, resource_blocks, write_vpk
 
 def build(game, viewer, compiler, artwork):
     artwork.mkdir(parents=True, exist_ok=True)

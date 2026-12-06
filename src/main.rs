@@ -552,11 +552,7 @@ impl App {
             .frame(
                 Frame::new()
                     .fill(palette(ctx.style().visuals.dark_mode).side)
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        palette(ctx.style().visuals.dark_mode).line,
-                    ))
-                    .inner_margin(Margin::symmetric(16, 7)),
+                    .inner_margin(Margin::symmetric(17, 8)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
