@@ -248,7 +248,7 @@ impl App {
             .horizontal(|ui| {
                 ui.heading("Load order");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let save = ui.add_sized([84.0, 32.0], primary("Save")).clicked();
+                    let save = ui.add_sized([84.0, 32.0], primary(ui, "Save")).clicked();
                     let cancel = ui.add_sized([84.0, 32.0], Button::new("Cancel")).clicked();
                     (save, cancel)
                 })

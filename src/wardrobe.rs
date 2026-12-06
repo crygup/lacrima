@@ -45,6 +45,11 @@ static TARGETS: LazyLock<Vec<Target>> = LazyLock::new(|| {
         .collect()
 });
 
+pub(crate) fn hero_aliases() -> impl Iterator<Item=(&'static str, &'static str)> {
+    TARGETS.iter().filter(|t| t.tab == Tab::Heroes)
+        .flat_map(|t| t.aliases.split(',').map(move |alias| (alias, t.name)))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub(super) enum Kind {
     Skin,
@@ -55,7 +60,7 @@ pub(super) enum Kind {
     Other,
 }
 impl Kind {
-    fn icon(self, p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    pub(super) fn icon(self, p: &egui::Painter, c: egui::Pos2, ink: Color32) {
         let s = egui::Stroke::new(1.25_f32, ink);
         let path = |points: &[(f32, f32)]| {
             p.add(egui::Shape::line(
@@ -290,6 +295,7 @@ pub struct Wardrobe {
     source: Option<Vec<String>>,
     groups: Vec<Group>,
     art: Option<TextureHandle>,
+    cursor: OnceLock<TextureHandle>,
     pending: Option<mpsc::Receiver<(Vec<Group>, TextureHandle)>>,
 }
 impl Wardrobe {
@@ -365,27 +371,17 @@ impl Wardrobe {
             return;
         }
         if TARGETS[i].name == "Cursors" {
-            let p = colors(ui);
-            let point = |x, y| area.center() + vec2(x, y) * edge;
-            let draw = |pts: Vec<_>, color| {
-                ui.painter().add(egui::Shape::convex_polygon(
-                    pts,
-                    color,
-                    egui::Stroke::new(edge * 0.024, p.side),
-                ))
-            };
-            draw(
-                vec![
-                    point(-0.09, 0.07),
-                    point(0.07, 0.37),
-                    point(0.18, 0.31),
-                    point(0.02, 0.01),
-                ],
-                p.accent,
-            );
-            draw(
-                vec![point(-0.24, -0.38), point(0.25, 0.04), point(-0.23, 0.24)],
-                p.text,
+            let cursor = self.cursor.get_or_init(|| ui.ctx().load_texture(
+                "Deadlock cursor",
+                crate::online_images::decode(include_bytes!("../assets/cursor.png"), 64).unwrap(),
+                egui::TextureOptions::LINEAR,
+            ));
+            let size = cursor.size_vec2();
+            ui.painter().image(
+                cursor.id(),
+                Rect::from_center_size(area.center(), size * ((edge * 0.70).min(104.) / size.y)),
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                Color32::WHITE,
             );
             return;
         }
@@ -552,35 +548,6 @@ fn world_query(name: &str) -> &str {
         "Midboss" => "Midboss",
         n => n.strip_suffix('s').unwrap_or(n),
     }
-}
-
-fn back_to_gallery(ui: &mut Ui, hero: bool) -> bool {
-    let text = if hero {
-        "Back to Heroes"
-    } else {
-        "Back to World"
-    };
-    let (rect, r) = ui.allocate_exact_size(vec2(140., 32.), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
-    let p = colors(ui);
-    let hot = r.hovered() || r.has_focus();
-    let ink = if hot { p.text } else { p.muted };
-    let pen = egui::Stroke::new(1.5_f32, ink);
-    let tip = rect.left_center() + vec2(10., 0.);
-    if hot {
-        ui.painter().rect_filled(rect, 5, p.hover);
-    }
-    for v in [vec2(5., -5.), vec2(5., 5.), vec2(14., 0.)] {
-        ui.painter().line_segment([tip, tip + v], pen);
-    }
-    ui.painter().text(
-        tip + vec2(24., 0.),
-        Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(14.),
-        ink,
-    );
-    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 impl Wardrobe {
@@ -907,7 +874,8 @@ impl App {
         ui.add_space(12.);
         let hero = state.selected.filter(|&i| TARGETS[i].tab == Tab::Heroes);
         if state.selected.is_some() {
-            if back_to_gallery(ui, hero.is_some()) {
+            let back = if hero.is_some() { "Back to Heroes" } else { "Back to World" };
+            if crate::navigation::back_link(ui, back) {
                 state.selected = None;
                 state.scene = None;
                 return;

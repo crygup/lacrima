@@ -199,6 +199,7 @@ pub fn apply(
                 })?,
         };
         let mut profile = deadlock::Profile {
+            sounds: existing.as_ref().map(|v| v.sounds.clone()).unwrap_or_default(),
             name: p.name.clone(),
             mods: vec![],
             autoexec: p
@@ -250,12 +251,14 @@ pub fn apply(
     // Keep device-only mods accessible even if their profile disappeared remotely.
     for mut p in previous {
         p.mods.retain(|m| m.origin.is_none());
-        if !p.mods.is_empty() {
+        if !p.mods.is_empty() || !p.sounds.is_empty() {
             next.profiles.push(p);
         }
     }
     next.active = s.active;
     next.rules = s.rules.clone();
+    next.bookmark_folders = s.bookmark_folders.clone();
+    next.folder_styles = s.folder_styles.clone();
     next.bookmarks = s
         .bookmarks
         .iter()
@@ -263,7 +266,8 @@ pub fn apply(
             let origin = b.origin();
             old.bookmarks
                 .iter()
-                .find(|x| x.origin.site == origin.site && x.origin.id == origin.id)
+                .find(|x| x.origin.site == origin.site && x.origin.id == origin.id
+                    && x.origin.gamebanana == origin.gamebanana)
                 .cloned()
                 .unwrap_or_else(|| Listing {
                     origin,
@@ -279,11 +283,7 @@ pub fn apply(
                 })
         })
         .collect();
-    next.theme = match s.theme.as_str() {
-        "Light" => egui::ThemePreference::Light,
-        "Dark" => egui::ThemePreference::Dark,
-        _ => egui::ThemePreference::System,
-    };
+    next.set_appearance(s.theme);
     next.hide_nsfw = s.hide_nsfw;
     next.hide_crygup_tab = s.hide_crygup;
     let mut actual = snapshot(root, &next, ctx)?;
@@ -301,7 +301,7 @@ pub fn apply(
     for f in folders {
         let _ = f.keep();
     }
-    ctx.set_theme(next.theme);
+    crate::theme::apply(ctx, &next);
     ctx.data_mut(|d| {
         d.insert_persisted(Id::new(("grid view", "installed")), s.installed_grid);
         d.insert_persisted(Id::new(("grid view", "online")), s.online_grid);

@@ -1,0 +1,180 @@
+Abrams|Siphon Life|bull_drain|a1
+Abrams|Shoulder Charge|bull_charge|a2
+Abrams|Infernal Resilience|bull_beef|a3
+Abrams|Seismic Impact|bull_jump|a4
+Apollo|Disengaging Sigil|fencer/fencer_sigil|a1 sigil
+Apollo|Riposte|fencer/fencer_riposte|a2 riposte
+Apollo|Flawless Advance|fencer/fencer_lungingstab|a3 lunge
+Apollo|Itani Lo Sahn|fencer/fencer_ult|a4 super_slash
+Baba|Threadsap|baba/threadsap|a1 threadsap
+Baba|Granny Long Legs|baba/strafing_run|a2 bench leap
+Baba|Baba's Brew|baba/teapot_brew|a3 brew
+Baba|Feed The Birds|baba/pigeon_launcher|a4 pigeon ult strafing hex
+Bebop|Exploding Uppercut|bebop/bebop_uppercut|a1 uppercut
+Bebop|Sticky Bomb|bebop/bebop_sticky_bomb|a2 stickybomb
+Bebop|Grapple Arm|bebop/bebop_hook|a3 hook
+Bebop|Hyper Beam|bebop/bebop_hyper_beam|a4 hyperbeam
+Billy|Bashdown|punkgoat/goat_sigilslam|a1
+Billy|Rising Ram|punkgoat/goat_risingram|a2
+Billy|Blasted|punkgoat/goat_blasted|a3
+Billy|Chain Gang|punkgoat/goat_chaingang|a4 a1/punkgoat_tether
+Calico|Gloom Bombs|nano/nano_clustergrenade|a1 gloombomb
+Calico|Leaping Slash|nano/nano_dash|a2 leapingslash
+Calico|Ava|nano/nano_catform|a3 ava a4_tower/cat_
+Calico|Return to Shadows|nano/nano_shadow_pulse|a4 shadow
+Celeste|Light Eater|unicorn/unicorn_flare|a1
+Celeste|Dazzling Trick|unicorn/unicorn_shield|a2
+Celeste|Radiant Daggers|unicorn/unicorn_luminousflux|a3
+Celeste|Shining Wonder|unicorn/unicorn_orb|a4
+Deadman Danny|Strix Salvo|deadpack/deadpack_salvo|a1 salvo
+Deadman Danny|Chimera Mk1|deadpack/deadpack_chimera|a2 chimera rocketeer movement overheat
+Deadman Danny|Jettison Fuel|deadpack/deadpack_thermalmass|a3 flamethrower thrower
+Deadman Danny|Close The Deal|deadpack/deadpack_flight|a4 ult
+Drifter|Rend|drifter/drifter_claw|a1 claw
+Drifter|Stalker's Mark|drifter/drifter_stalkersmark|a2
+Drifter|Bloodscent|drifter/drifter_thehunger|a3
+Drifter|Eternal Night|drifter/darkness|a4
+Dynamo|Kinetic Pulse|sumo/sumo_stomp|a1 stomp
+Dynamo|Quantum Entanglement|sumo/sumo_quantum|a2 dyanmo_a2
+Dynamo|Rejuvenating Aurora|sumo/sumo_pork_bun|a3
+Dynamo|Singularity|sumo/sumo_vacuum|a4 singularity
+Graves|Jar of Dead|necro/necro_skull|a1 hauntingdead skull
+Graves|Grasping Hands|necro/necro_hands|a2 grasping wall
+Graves|Essence Theft|necro/necro_siphon|a3
+Graves|Borrowed Decree|necro/necro_gravestone|a4 decree gravestone shambler
+Grey Talon|Charged Shot|archer/archer_charged_shot|a1 charged
+Grey Talon|Rain of Arrows|archer/archer_power_jump|a2 rain
+Grey Talon|Spirit Snare|archer/imobolize_trap|a3 trap charged_shot_trap
+Grey Talon|Guided Owl|archer/archer_guided_arrow|a4 guided
+Haze|Sleep Dagger|haze/haze_sleep_dagger|a1 sleep
+Haze|Smoke Bomb|haze/haze_smoke_bomb|a2 smoke
+Haze|Fixation|haze/haze_fixation|a3
+Haze|Bullet Dance|haze/haze_bullet_flurry|a4 bullet
+Holliday|Powder Keg|astro/holliday_powder_keg|a1
+Holliday|Bounce Pad|astro/holliday_bounce_pad|a2
+Holliday|Crackshot|astro/holliday_crackshot|a3
+Holliday|Spirit Lasso|astro/holliday_spirit_lasso|a4
+Infernus|Napalm|inferno_molotov|a1 napalm
+Infernus|Flame Dash|inferno_dash|a2 flamedash
+Infernus|Afterburn|inferno_deflect|a3 afterburn
+Infernus|Concussive Combustion|inferno_bomb|a4
+Ivy|Entangling Thorns|tengu/tengu_storm_flask|a1 kudzu stonessquall
+Ivy|Kudzu Connection|tengu/tengu_tether|a2 tether
+Ivy|Stone Form|tengu/tengu_stone_form|a3 stoneform
+Ivy|Air Drop|tengu/tengu_lightning_crash|a4 airdrop
+Kelvin|Frost Grenade|kelvin/freezing_grenade|a1 ice_grenade
+Kelvin|Ice Path|kelvin/ice_path|a2 ice_path skate
+Kelvin|Arctic Beam|kelvin/ice_beam|a3 ice_beam
+Kelvin|Frozen Shelter|kelvin/frozen_shelter|a4 ice_dome frozen
+Lady Geist|Essence Bomb|spectre/blood_bomb|a1 blood_bomb
+Lady Geist|Life Drain|spectre/life_drain|a2 life_drain
+Lady Geist|Malice|spectre/geist_dagger|a3 malice
+Lady Geist|Soul Exchange|spectre/blood_exchange|a4 soul
+Lash|Ground Strike|lash/lash_death_slam|a1
+Lash|Grapple|lash/lash_lash|a2
+Lash|Flog|lash/lash_flog|a3
+Lash|Death Slam|lash/lash_counter_lash|a4 a2_grapple/target_impact
+McGinnis|Mini Turret|engineer_turret|a1 turret
+McGinnis|Medicinal Specter|engineer_resupply|a2 specter
+McGinnis|Spectral Wall|engineer_fissure_2|a3 wall
+McGinnis|Heavy Barrage|engineer_rockets|a4 rocket
+Mina|Rake|vampirebat/vampirebat_rake|a1
+Mina|Sanguine Retreat|vampirebat/vampirebat_sanguine_retreat|a2
+Mina|Love Bites|vampirebat/vampirebat_love_bites|a3
+Mina|Nox Nostra|vampirebat/vampirebat_nox_nostra|a4 a3_lovebites/love_bites_bats_gained
+Mirage|Fire Scarabs|mirage/mirage_fire_beetles|a1 scarabs
+Mirage|Dust Devil|mirage/mirage_tornado|a2 tempest
+Mirage|Djinn's Mark|mirage/mirage_sand_phantom|a3 djinns tempest_ward_proc
+Mirage|Traveler|mirage/mirage_teleport|a4
+Mo & Krill|Scorn|grappler/grappler_regen|a1 scorn
+Mo & Krill|Burrow|grappler/grappler_spin|a2
+Mo & Krill|Sand Blast|grappler/grappler_throw_sand|a3
+Mo & Krill|Combo|grappler/grappler_combo|a4
+Nurse Harrow|Leech Therapy|nurse/leech|a1 leeches
+Nurse Harrow|Wretched Vapors|nurse/nurse_vapors|a2 smelling
+Nurse Harrow|Healing Needles|nurse/needle|a3 healing
+Nurse Harrow|Lurking Terrors|nurse/medicine_bag|a4 fear
+Paige|Bookwyrm|bookworm/bookworm_dragon|a1
+Paige|Plot Armor|bookworm/bookworm_defendandfight|a2
+Paige|Captivating Read|bookworm/bookworm_blindinglight|a3
+Paige|Rallying Charge|bookworm/bookworm_charge|a4
+Paradox|Pulse Grenade|chrono/chrono_time_bomb|a1 pulse
+Paradox|Time Wall|chrono/chrono_time_wall|a2 time_wall
+Paradox|Kinetic Carbine|duo/duo_attack|a3 kinetic a2_chrono_swap/pre_cast
+Paradox|Paradoxical Swap|chrono/chrono_swap|a4 swap a2_chrono_swap a2_swap
+Pocket|Barrage|synth/synth_barrage|a1 barrage
+Pocket|Flying Cloak|synth/synth_plasma_flux|a2 cloak player_cloak
+Pocket|Enchanter's Satchel|synth/synth_pulse|a3 satchel
+Pocket|Affliction|synth/synth_affliction|a4 affliction
+Rat King|Scrap Grenade|ratking/ratking_grenade|a1 scrap
+Rat King|Rat Swarm|ratking/ratking_swarm|a2 nibble
+Rat King|Royal Pestments|ratking/ratking_shield|a3 armor
+Rat King|Rule, Ratannia!|ratking/ratking_flag|a4 charge
+Rem|Pillow Toss|familiar/familiar_pillow|a1 pillow
+Rem|Tag Along|familiar/familiar_tag_along|a2 tagalong
+Rem|Lil Helpers|familiar/familiar_helpers|a3 helper helping
+Rem|Naptime|familiar/familiar_sleep|a4 naptime
+Seven|Lightning Ball|giga_ball|a1 lightning
+Seven|Static Charge|giga_static|a2 static
+Seven|Power Surge|giga_chain|a3 power
+Seven|Storm Cloud|giga_storm|a4 storm
+Shiv|Serrated Knives|shiv/shiv_toss|a1 dagger
+Shiv|Slice and Dice|shiv/shiv_flash|a2 dash a1_dash
+Shiv|Bloodletting|shiv/shiv_bloodletting|a3
+Shiv|Killing Blow|shiv/shiv_killing_blow|a4 rage blood_vision
+Silver|Slam Fire|werewolf/werewolf_slamfire|a1 human_a1
+Silver|Boot Kick|werewolf/werewolf_jumpback|a2 human_a2
+Silver|Entangling Bola|werewolf/werewolf_bola|a3 human_a3
+Silver|Lycan Curse|werewolf/werewolf_lycancurse|a4
+Silver|Go For The Throat|werewolf/werewolf_bite|wolf_a1
+Silver|Mauling Leap|werewolf/werewolf_wolfforward|wolf_a2
+Silver|Tail Whack|werewolf/werewolf_tailwhack|wolf_a3
+Sinclair|Vexing Bolt|magician/magician_magicbolt|a1 vexing
+Sinclair|Spectral Assistant|magician/magician_cloneturret|a2 spectral
+Sinclair|Rabbit Hex|magician/magician_animalcurse|a3 animalcurse
+Sinclair|Audience Participation|magician/magician_copyult|a4 copyult
+Solomon|Setup Bishop|chess/chessmaster_bishop|a1 bishop bishop_move_hit
+Solomon|Kingside Knight|chess/chessmaster_knight|a2 knight king
+Solomon|Rook Battery|chess/chessmaster_rook|a3 rook
+Solomon|Develop Queen|chess/chessmaster_queen|a4 queen
+Solomon|Move Piece|chess/chessmaster_movepiece|move piece knight_move bishop_move bishop_timeout queen_move queen_timeout
+The Doorman|Call Bell|doorman/doorman_bell|a1 callbell
+The Doorman|Doorway|doorman/doorman_doorway|a2 doorway
+The Doorman|Luggage Cart|doorman/doorman_luggagetrolley|a3 luggagecart
+The Doorman|Hotel Guest|doorman/doorman_elevator|a4 hotel
+Venator|Consecrating Grenade|priest/priest_grenade|a1 shredding
+Venator|Gutshot|priest/priest_shotgun|a2
+Venator|Hex-Lined Snap Trap|priest/priest_trap|a3 trap
+Venator|Ira Domini|priest/priest_crossbow|a4 witching crossbow
+Victor|Pain Battery|frank/frank_pain_battery|a1 pain_battery
+Victor|Jumpstart|frank/frank_jump_start|a2 jumpstart
+Victor|Aura of Suffering|frank/frank_aura_of_suffering|a3 pain_aura
+Victor|Shocking Reanimation|frank/frank_shocking_reanimation|a4 reanimation
+Vindicta|Stake|hornet/vindicta_stake|a1 stake
+Vindicta|Flight|hornet/vindicta_flight|a2 flight
+Vindicta|Crow Familiar|hornet/hornet_crow|a3 crow familiar
+Vindicta|Assassinate|hornet/hornet_assassinate|a4 assassinate
+Violet|Living Ink|artist/artist_livingink|a1 living pull
+Violet|Flow State|artist/artist_brush|a2 ink_wash
+Violet|Still Life|artist/artist_portrait|a3 life still
+Violet|Abstract Landscape|artist/artist_landscape|a4 landscape arist_landscape
+Viscous|Splatter|viscous/viscous_goo_ball|a1 gooball_hit_confirm
+Viscous|The Cube|viscous/viscous_restorative_goo|a2
+Viscous|Puddle Punch|viscous/viscous_goo_punch|a3
+Viscous|Goo Ball|viscous/viscous_goo_sphere|a4
+Vyper|Screwjab Dagger|viper/viper_debuffdagger|a1 dagger
+Vyper|Lethal Venom|viper/viper_venom|a2
+Vyper|Slither|viper/viper_snakedash|a3
+Vyper|Petrifying Bola|viper/viper_petrifybola|a4
+Warden|Alchemical Flask|warden/warden_crowd_control|a1 flask
+Warden|Willpower|warden/warden_high_alert|a2 willpower
+Warden|Binding Word|warden/warden_lock_down|a3 binding lockdown
+Warden|Last Stand|warden/warden_riot_protocol|a4 last riot
+Wraith|Card Trick|wraith_card_trick|a1 royalflush card
+Wraith|Project Mind|wraith_teleport|a2 projectmind
+Wraith|Full Auto|wraith_aura|a3 fullauto psychicpulse
+Wraith|Telekinesis|wraith_lift|a4 telekinesis psychic_lift
+Yamato|Power Slash|yamato/yamato_power_slash|a1 power
+Yamato|Flying Slash|yamato/yamato_flying_strike|a2 flyingstrike
+Yamato|Crimson Slash|yamato/yamato_crimson_slash|a3 crimson
+Yamato|Shadow Transformation|yamato/yamato_blinding_steel|a4 shadow_form

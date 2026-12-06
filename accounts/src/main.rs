@@ -140,7 +140,22 @@ fn read_account(db: &Connection, steam: &str) -> Result<Account> {
         backup: Save { revision, data },
     })
 }
-fn save(db: &mut Connection, steam: &str, v: Save) -> Result<Reply> {
+fn account_reply(mut account: Account, client: u8) -> Result<Reply> {
+    if let Some(data) = &mut account.backup.data {
+        if client < 4 {
+            data.folder_styles.clear();
+        }
+        if client < 3 {
+            data.bookmark_folders = Default::default();
+            if data.theme.custom() {
+                data.theme = Theme::Dark;
+            }
+        }
+    }
+    json(account)
+}
+
+fn save(db: &mut Connection, steam: &str, mut v: Save, client: u8) -> Result<Reply> {
     if v.data.as_ref().is_some_and(|d| !d.valid()) {
         return Ok(err(400, "Invalid profile."));
     }
@@ -154,29 +169,48 @@ fn save(db: &mut Connection, steam: &str, v: Save) -> Result<Reply> {
     if rev != v.revision {
         return Ok(err(409, "Account changed. Refresh before saving."));
     }
-    if v.data.as_ref().is_some_and(|s| s.version == 1)
-        && read_account(&tx, steam)?
-            .backup
-            .data
-            .is_some_and(|s| s.version > 1)
+    if let Some(next) = &mut v.data
+        && (client < 4 || next.version == 1)
+        && let Some(prev) = read_account(&tx, steam)?.backup.data
     {
-        return Ok(err(400, "Update the manager before saving."));
+        if next.version < prev.version {
+            return Ok(err(400, "Update the manager before saving."));
+        }
+        // Older clients can edit bookmarks without erasing their folders.
+        if client < 3 {
+            next.bookmark_folders = prev.bookmark_folders;
+            next.bookmark_folders.retain_bookmarks(&next.bookmarks);
+            if next.theme == Theme::Dark && prev.theme.custom() {
+                next.theme = prev.theme;
+            }
+        }
+        if client < 4 {
+            next.folder_styles = next.bookmark_folders.paths.values()
+                .filter_map(|id| {
+                    let key = id.to_string();
+                    prev.folder_styles.get(&key).map(|style| (key, *style))
+                })
+                .collect();
+        }
     }
     let data = v.data.as_ref().map(serde_json::to_string).transpose()?;
+    if data.as_ref().is_some_and(|s| s.len() > LIMIT) {
+        return Ok(err(413, "Too much profile data."));
+    }
     let saved = now();
     tx.execute(
         "INSERT OR REPLACE INTO saves VALUES(?,?,?,?)",
         params![steam, rev + 1, saved, data],
     )?;
     tx.commit()?;
-    json(Account {
+    account_reply(Account {
         steam: steam.into(),
         saved,
         backup: Save {
             revision: rev + 1,
             data: v.data,
         },
-    })
+    }, client)
 }
 fn redeem(db: &mut Connection, code: &str, secret: &str) -> Result<Reply> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -238,7 +272,7 @@ fn handle(req: &mut Request, db: &mut Connection) -> Result<Reply> {
                 ("openid.ns", NS),
                 ("openid.identity", SELECT),
                 ("openid.claimed_id", SELECT),
-                ("openid.realm", "https://deadlock.crygup.com/"),
+                ("openid.realm", "https://lacrima.crygup.com/"),
                 ("openid.return_to", &callback(&state)),
             ]);
             Ok(see(&format!("{STEAM}?{query}")).with_header(header(
@@ -333,8 +367,9 @@ fn handle(req: &mut Request, db: &mut Connection) -> Result<Reply> {
                 db.execute("DELETE FROM sessions WHERE token=?", [&digest])?;
                 return json(true);
             }
+            let client = h("X-Lacrima-Account").parse::<u8>().unwrap_or_default();
             if method == "GET" {
-                return json(read_account(db, &steam)?);
+                return account_reply(read_account(db, &steam)?, client);
             }
             let mut raw = Vec::new();
             req.as_reader()
@@ -346,7 +381,7 @@ fn handle(req: &mut Request, db: &mut Connection) -> Result<Reply> {
             let Ok(v) = serde_json::from_slice(&raw) else {
                 return Ok(invalid());
             };
-            save(db, &steam, v)
+            save(db, &steam, v, client)
         }
         _ => Ok(err(404, "Not found.")),
     }

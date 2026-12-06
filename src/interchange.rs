@@ -318,6 +318,7 @@ impl Preview {
         for plan in &mut self.plans {
             plan.name = profile::unique_name(&names, &title(&plan.name));
             names.profiles.push(Profile {
+                sounds: Default::default(),
                 name: plan.name.clone(),
                 graphics: Default::default(),
                 autoexec: Default::default(),
@@ -439,6 +440,7 @@ impl Preview {
         let mut buffer = vec![0u8; 256 * 1024];
         for plan in self.plans.iter().filter(|p| p.include) {
             let mut imported = Profile {
+                sounds: Default::default(),
                 name: profile::unique_name(&next, &title(&plan.name)),
                 graphics: Default::default(),
                 autoexec: Default::default(),
@@ -603,7 +605,7 @@ fn sources(ui: &mut egui::Ui, found: &[Option<PathBuf>; 2]) -> Option<Source> {
                             pick = Some(Source::Manager(id, None));
                         }
                         if ui
-                            .add_sized([76., 32.], crate::primary("Preview"))
+                            .add_sized([76., 32.], crate::primary(ui, "Preview"))
                             .clicked()
                         {
                             pick = Some(Source::Manager(id, Some(path.clone())));
@@ -776,7 +778,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if loaded {
                     submit = ui
-                        .add_enabled(count > 0, crate::primary("Import selected"))
+                        .add_enabled(count > 0, crate::primary(ui, "Import selected"))
                         .clicked();
                     if ui.button("Back").clicked() {
                         view = Preview::default();

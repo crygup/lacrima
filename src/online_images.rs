@@ -22,7 +22,7 @@ pub fn filter_icon(ctx: &Context, name: &str) -> eframe::egui::Image<'static> {
                 icon
             });
         return Image::new((texture.id(), Vec2::splat(24.0)))
-            .tint(crate::palette(ctx.style().visuals.dark_mode).text);
+            .tint(crate::palette(ctx).text);
     }
     if name == online::Site::Crygup.label() {
         let key = Id::new("crygup filter icon");
@@ -94,6 +94,13 @@ impl Previews {
                 ctx.load_texture("Deadlock icon", image, TextureOptions::LINEAR)
             })
             .clone()
+    }
+
+    pub fn expire(&mut self, now: Instant) {
+        // Keep small list icons. Grid covers can reload from the disk cache.
+        self.entries.retain(|(_, size), entry| {
+            *size <= 96 || now.saturating_duration_since(entry.used).as_secs() < 30
+        });
     }
 
     pub fn update(&mut self, ctx: &Context) {

@@ -24,6 +24,12 @@ pub struct Updates {
 }
 
 impl Updates {
+    pub fn label(&self) -> String {
+        match self.available.len() {
+            1 => "1 mod update available".into(),
+            n => format!("{n} mod updates available"),
+        }
+    }
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -31,14 +37,13 @@ impl Updates {
         self.checked = None;
     }
     pub fn check(&mut self, root: &Path, mods: &[Mod], ctx: &eframe::egui::Context) {
-        let folders: Vec<_> = mods
+        let folders = mods
             .iter()
             .filter(|m| m.origin.is_some() || m.filename == online::BUILD_TOOLS_FILE)
-            .map(|m| m.folder.clone())
-            .collect();
-        if self.folders != folders {
+            .map(|m| &m.folder);
+        if self.folders.iter().ne(folders.clone()) {
             *self = Self {
-                folders,
+                folders: folders.cloned().collect(),
                 ..Self::default()
             };
         }

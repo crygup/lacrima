@@ -1,8 +1,10 @@
 use crate::{App, NameAction, ProfileName, ShareDialog, colors, deadlock, profile};
 use eframe::egui::{self, Align, Button, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
-const ACTION_WIDTH: f32 = 276.0;
-const ROW_HEIGHT: f32 = 60.0;
+const BUTTON_WIDTH: f32 = 160.0;
+const BUTTON_HEIGHT: f32 = 38.0;
+const ACTION_WIDTH: f32 = 2.0 * BUTTON_WIDTH + 8.0;
+const ROW_HEIGHT: f32 = 70.0;
 
 impl App {
     pub(super) fn help_view(&mut self, ui: &mut Ui, busy: bool) {
@@ -55,28 +57,22 @@ impl App {
     }
 
     fn theme_view(&mut self, ui: &mut Ui) {
-        use egui::ThemePreference::{Dark, Light, System};
-        let mut row = action_group(ui, "Theme", "System Default follows Windows.", 134.0);
-        row.spacing_mut().interact_size.y = 32.0;
-        let mut theme = self.library.theme;
-        let label = |value| match value {
-            System => "System Default",
-            Dark => "Dark",
-            Light => "Light",
-        };
+        let mut row = action_group(ui, "Theme", "System Default follows Windows.", BUTTON_WIDTH);
+        let mut theme = self.library.appearance();
         egui::ComboBox::from_id_salt("theme")
-            .width(134.0)
-            .selected_text(label(theme))
+            .width(BUTTON_WIDTH)
+            .height(320.)
+            .selected_text(theme.label())
             .show_ui(&mut row, |ui| {
-                for value in [System, Dark, Light] {
-                    ui.selectable_value(&mut theme, value, label(value));
+                for value in crate::cloud::Theme::ALL {
+                    ui.selectable_value(&mut theme, value, value.label());
                 }
             });
-        if theme != self.library.theme {
+        if theme != self.library.appearance() {
             let mut next = self.library.clone();
-            next.theme = theme;
+            next.set_appearance(theme);
             self.select_profile(next);
-            ui.ctx().set_theme(self.library.theme);
+            crate::theme::apply(ui.ctx(), &self.library);
         }
     }
 
@@ -89,10 +85,9 @@ impl App {
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let detail = format!("Next modded launch · {}", profile.name);
         let mut row = action_group(ui, "Performance preset", &detail, ACTION_WIDTH);
-        row.spacing_mut().interact_size.y = 32.0;
         let mut choice = None;
         let picker = egui::ComboBox::from_id_salt("graphics preset")
-            .width(134.0)
+            .width(BUTTON_WIDTH)
             .truncate()
             .height((ui.ctx().content_rect().height() * 0.6).min(370.0))
             .selected_text(preset.label())
@@ -149,7 +144,7 @@ impl App {
         if row
             .add(
                 Button::new(button)
-                    .min_size(Vec2::new(134.0, 32.0))
+                    .min_size(Vec2::new(BUTTON_WIDTH, BUTTON_HEIGHT))
                     .corner_radius(6),
             )
             .clicked()
@@ -252,7 +247,7 @@ impl App {
             });
         let dirty = saved != draft;
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(dirty, crate::primary("Save")).clicked() {
+            if ui.add_enabled(dirty, crate::primary(ui, "Save")).clicked() {
                 let mut next = self.library.clone();
                 next.profiles[current].autoexec = draft.clone();
                 self.select_profile(next);
@@ -331,7 +326,7 @@ impl App {
                 }
                 ui.add_enabled(
                     destination.is_some() && !busy && !unsaved,
-                    crate::primary(if overwrite {
+                    crate::primary(ui, if overwrite {
                         "Overwrite Autoexec"
                     } else {
                         "Copy Autoexec"
@@ -363,9 +358,10 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_max_width(ui.available_width().min(940.0));
+                ui.set_width(ui.available_width());
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.style_mut().text_styles.insert(egui::TextStyle::Button, FontId::proportional(15.0));
                     section(ui, "App");
                     let path = self
                         .library
@@ -398,8 +394,24 @@ impl App {
                         _ => {}
                     }
                     self.theme_view(ui);
-
+                    let mut row = action_group(ui, "Auto updates", "Update and reopen Lacrima.", BUTTON_WIDTH + 52.0);
+                    let (_, track) = row.allocate_space(Vec2::new(44.0, BUTTON_HEIGHT));
+                    if toggle(&row, track, "Auto updates", self.library.auto_update_app, Vec2::new(44.0, 24.0)).clicked() {
+                        let mut next = self.library.clone();
+                        next.auto_update_app = !next.auto_update_app;
+                        self.select_profile(next);
+                        if self.library.auto_update_app && self.app_update.can_check() {
+                            self.app_update.check(ui.ctx(), true);
+                        }
+                    }
+                    if row.add_enabled(self.app_update.can_check(),
+                        Button::new("Check for updates").min_size(Vec2::new(BUTTON_WIDTH, BUTTON_HEIGHT))).clicked() {
+                        self.app_update.check(ui.ctx(), true);
+                    }
                     self.performance_view(ui);
+                    ui.add_space(18.0);
+                    section(ui, "Account");
+                    self.account.settings(ui);
                     ui.add_space(18.0);
                     section(ui, "Mods");
                     if switch(
@@ -521,7 +533,7 @@ impl App {
 fn section(ui: &mut Ui, title: &str) {
     let p = colors(ui);
     ui.horizontal(|ui| {
-        let heading = ui.label(RichText::new(title).size(18.0).strong().color(p.accent));
+        let heading = ui.label(RichText::new(title).size(20.0).strong().color(p.accent));
         ui.painter().hline(
             heading.rect.right() + 14.0..=ui.max_rect().right(),
             heading.rect.center().y,
@@ -533,7 +545,7 @@ fn section(ui: &mut Ui, title: &str) {
 
 fn labels(ui: &Ui, rect: Rect, title: &str, detail: &str) {
     let p = colors(ui);
-    for (text, y, size, color) in [(title, -10.0, 15.0, p.text), (detail, 11.0, 13.0, p.muted)] {
+    for (text, y, size, color) in [(title, -11.5, 17.0, p.text), (detail, 12.5, 14.5, p.muted)] {
         let mut job = egui::text::LayoutJob::simple_singleline(
             text.into(),
             FontId::proportional(size),
@@ -555,20 +567,20 @@ fn labels(ui: &Ui, rect: Rect, title: &str, detail: &str) {
     }
 }
 
-fn action_group(ui: &mut Ui, title: &str, detail: &str, controls: f32) -> Ui {
+pub(crate) fn action_group(ui: &mut Ui, title: &str, detail: &str, controls: f32) -> Ui {
     let width = ui.available_width();
     let stacked = width < controls + 190.0 || (title == "Deadlock installation" && width < 660.0);
-    let (_, row) = ui.allocate_space(Vec2::new(width, if stacked { 96.0 } else { ROW_HEIGHT }));
+    let (_, row) = ui.allocate_space(Vec2::new(width, if stacked { 108.0 } else { ROW_HEIGHT }));
     let mut text = row;
     let (left, top) = if stacked {
-        text.set_height(50.0);
-        (row.left(), row.top() + 52.0)
+        text.set_height(54.0);
+        (row.left(), row.top() + 56.0)
     } else {
         text.set_right(row.right() - controls - 18.0);
-        (row.right() - controls, row.center().y - 16.0)
+        (row.right() - controls, row.center().y - BUTTON_HEIGHT * 0.5)
     };
     labels(ui, text, title, detail);
-    let rect = Rect::from_min_size(egui::pos2(left, top), Vec2::new(controls, 32.0));
+    let rect = Rect::from_min_size(egui::pos2(left, top), Vec2::new(controls, BUTTON_HEIGHT));
     let mut group = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(title)
@@ -576,17 +588,18 @@ fn action_group(ui: &mut Ui, title: &str, detail: &str, controls: f32) -> Ui {
             .layout(Layout::left_to_right(Align::Center)),
     );
     group.spacing_mut().item_spacing.x = 8.0;
+    group.spacing_mut().interact_size.y = BUTTON_HEIGHT;
     group
 }
 
 fn actions(ui: &mut Ui, title: &str, detail: &str, buttons: &[(&str, bool)]) -> Option<usize> {
     let controls = if buttons.len() == 1 {
-        134.0
+        BUTTON_WIDTH
     } else {
         ACTION_WIDTH
     };
     let mut group = action_group(ui, title, detail, controls);
-    let size = Vec2::new((controls + 8.0) / buttons.len() as f32 - 8.0, 32.0);
+    let size = Vec2::new((controls + 8.0) / buttons.len() as f32 - 8.0, BUTTON_HEIGHT);
     let mut clicked = None;
     for (index, &(name, enabled)) in buttons.iter().enumerate() {
         let response =
@@ -607,7 +620,7 @@ fn autoexec_summary(config: &deadlock::Autoexec) -> String {
     }
 }
 
-fn compact_switch(ui: &mut Ui, title: &str, on: &mut bool) {
+pub(super) fn compact_switch(ui: &mut Ui, title: &str, on: &mut bool) {
     let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), 28.0));
     ui.painter().text(
         row.left_center(),

@@ -19,6 +19,34 @@ const CAPTION_BOTTOM: f32 = CONTROL_INSET + CONTROL_HEIGHT;
 pub const DEFAULT_SIZE: [f32; 2] = [1060., 650.];
 pub const MIN_SIZE: [f32; 2] = [740., 450.];
 
+pub fn zoom_preview(ctx: &eframe::egui::Context) {
+    use eframe::egui::{self, Key, vec2};
+    let id = egui::Id::new("zoom preview");
+    let (now, key) = ctx.input(|i| (i.time, i.modifiers.command &&
+        [Key::Plus, Key::Equals, Key::Minus, Key::Num0].iter().any(|k| i.key_pressed(*k))));
+    if key {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+        ctx.request_repaint();
+        return; // egui applies the new scale on the next frame.
+    }
+    let Some(start) = ctx.data(|d| d.get_temp::<f64>(id)) else { return };
+    let left = 1.5 - (now - start);
+    if left <= 0. {
+        ctx.data_mut(|d| d.remove::<f64>(id));
+        return;
+    }
+    let p = crate::palette(ctx);
+    let opacity = (left / 0.25).min(1.) as f32;
+    let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
+    let center = ctx.content_rect().right_top() - vec2(65., -55.);
+    let rect = egui::Rect::from_center_size(center, vec2(78., 32.));
+    paint.rect_filled(rect, 6, p.panel.gamma_multiply(opacity));
+    paint.rect_stroke(rect, 6, egui::Stroke::new(1.0_f32, p.line.gamma_multiply(opacity)), egui::StrokeKind::Inside);
+    paint.text(center, egui::Align2::CENTER_CENTER, format!("{:.0}%", ctx.zoom_factor() * 100.),
+        egui::FontId::proportional(16.), p.text.gamma_multiply(opacity));
+    ctx.request_repaint_after_secs((left - 0.25).max(0.016) as f32);
+}
+
 // eframe applies saved bounds before this hook. A minimized window can
 // supply a tiny client size even when the viewport has a minimum.
 pub fn restore(v: eframe::egui::ViewportBuilder) -> eframe::egui::ViewportBuilder {

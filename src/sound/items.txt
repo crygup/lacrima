@@ -1,0 +1,100 @@
+acolytes_glove|Spirit Strike
+active_reload|Active Reload
+ammo_scavenger|Ammo Scavenger
+arcane_surge|Arcane Surge
+arctic_blast|Arctic Blast
+backstabber|Backstabber
+beserk|Berserker
+blightfield|Blightfield
+blood_tribute|Blood Tribute
+boundless_spirit|Boundless Spirit
+capacitor|Capacitor
+celestial_blessing|Celestial Blessing
+cheat_death|Cheat Death
+cloak|Shadow Weave
+colossus|Colossus
+crushing_fists|Crushing Fists
+cultist_sacrifice|Cultist Sacrifice
+debuff_remover|Debuff Remover
+detention_rounds|Detention Rounds
+disarming_hex|Disarming Hex
+divine_barrier|Divine Barrier
+echo_shard|Echo Shard
+electric|Tesla Bullets
+electric_slippers|Electric Slippers
+emp_wave|EMP Wave
+explosive|Explosive
+express_shot|Express Shot
+fervor|Frenzy
+fleetfoot_boots|Fleetfoot
+focus_lens|Focus Lens
+fury_trance|Fury Trance
+glass_cannon|Glass Cannon
+glitch|Cursed Relic
+golden_egg|Golden Egg
+guardian_ward|Guardian Ward
+haunting_shot|Haunting Shot
+healing_nova|Healing Nova
+healing_rite|Healing Rite
+healing_tempo|Healing Tempo
+ice_blast|Cold Front
+immobilize|Slowing Hex
+indomitable|Indomitable
+infuser|Infuser
+kinetic_dash|Kinetic Dash
+knockdown|Knockdown
+leveler|Headshot Booster
+lightning_scroll|Lightning Scroll
+lucky|Lucky Shot
+magic_carpet|Magic Carpet
+majestic_leap|Majestic Leap
+mercurial_magnum|Mercurial Magnum
+metal_skin|Metal Skin
+meteor_strike|Warp Stone
+mystic|Mystic
+mystic_burst|Mystic Burst
+mystic_reverb|Mystic Reverb
+mystical_piano|Mystical Piano
+nullification_burst|Nullification Burst
+onslaught_aura|Heroic Aura
+phantom_strike|Phantom Strike
+prism_blast|Prism Blast
+quicksilver_reload|Quicksilver Reload
+rebirth|Rebirth
+rebuttal|Rebuttal
+recharging_rush|Recharging Rush
+refresher|Refresher
+rescue_beam|Rescue Beam
+restorative_locket|Restorative Locket
+return_fire|Return Fire
+rocket_boots|Rocket Boots
+rupture|Decay
+rusted_barrel|Rusted Barrel
+seraphim_wings|Seraphim Wings
+shadow_strike|Shadow Strike
+shield_pulse|Shield Pulse
+shrink_ray|Shrink Ray
+silence_wave|Silence Wave
+silencer|Silencer
+smoke|Smoke
+soul_disruptor|Soul Disruptor
+spell_shield|Spell Shield
+spellbreaker|Spellbreaker
+spellslinger|Spellslinger
+spirit_burn|Spirit Burn
+spirit_sap|Spirit Sap
+splitshot|Split Shot
+stasis|Ethereal Shift
+stasis_bomb|Stasis Bomb
+surge_of_power|Surge of Power
+surging_power|Vampiric Burst
+tech_defender|Unstoppable
+tech_overflow|Spiritual Overflow
+thermal_det|Alchemical Fire
+torment_pulse|Torment Pulse
+toxic|Toxic Bullets
+trophy_collector|Trophy Collector
+unstable_concoction|Unstable Concoction
+vacuum_web|Vortex Web
+veil_walker|Veil Walker
+witchmail|Witchmail

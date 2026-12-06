@@ -1,8 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const URL: &str = "https://deadlock.crygup.com/account/";
+pub const URL: &str = "https://lacrima.crygup.com/account/";
 pub const LIMIT: usize = 1024 * 1024;
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum Theme {
+    System, Dark, Light, Blue, Pink, Orange, UltraDark,
+}
+impl Theme {
+    pub fn custom(self) -> bool {
+        !matches!(self, Self::System | Self::Dark | Self::Light)
+    }
+}
 pub fn key(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -38,6 +47,71 @@ impl Link {
             && name(&self.name)
             && self.author.as_deref().is_none_or(name)
             && (self.site != Site::GameBanana || self.id.parse::<u64>().is_ok())
+    }
+}
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+pub enum FolderIcon {
+    #[default]
+    Folder,
+    Star,
+    Skins,
+    Sounds,
+    Portraits,
+    Effects,
+    Hud,
+}
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FolderStyle {
+    pub icon: FolderIcon,
+    pub color: Option<[u8; 3]>,
+}
+// Keep this outside BookmarkFolders. Earlier builds reject new fields in that record.
+pub type FolderStyles = BTreeMap<String, FolderStyle>;
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BookmarkFolders {
+    pub paths: BTreeMap<String, usize>,
+    pub assigned: BTreeMap<String, usize>,
+}
+impl BookmarkFolders {
+    pub const LIMIT: usize = 500;
+
+    pub fn empty(&self) -> bool {
+        self.paths.is_empty() && self.assigned.is_empty()
+    }
+    fn keys(bookmarks: &[Link]) -> BTreeSet<String> {
+        bookmarks.iter().map(|b| mod_key(b.site, &b.id, b.gamebanana)).collect()
+    }
+    // Only the account server merges updates from older clients.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn retain_bookmarks(&mut self, bookmarks: &[Link]) {
+        let keys = Self::keys(bookmarks);
+        self.assigned.retain(|k, _| keys.contains(k));
+    }
+    pub fn valid_paths(&self) -> bool {
+        let mut ids = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        self.paths.len() <= Self::LIMIT && self.paths.iter().all(|(path, id)| {
+            let leaf = path.rsplit('/').next().unwrap();
+            // 0 and 1 are the All bookmarks and Unfiled views.
+            *id > 1 && ids.insert(id)
+                && name(path) && !leaf.is_empty() && leaf == leaf.trim()
+                && leaf.chars().count() <= 64 && !leaf.contains('\\')
+                && names.insert(path.to_lowercase())
+                && path.rsplit_once('/').is_none_or(|(parent, _)| self.paths.contains_key(parent))
+        })
+    }
+    fn valid(&self, bookmarks: &[Link], styles: &FolderStyles) -> bool {
+        if self.empty() {
+            return styles.is_empty();
+        }
+        let keys = Self::keys(bookmarks);
+        let ids: BTreeSet<_> = self.paths.values().copied().collect();
+        self.valid_paths()
+            && self.assigned.iter().all(|(k, id)| keys.contains(k) && ids.contains(id))
+            && styles.keys().all(|k| k.parse::<usize>().is_ok_and(|id| ids.contains(&id) && *k == id.to_string()))
     }
 }
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -110,7 +184,11 @@ pub struct Snapshot {
     pub profiles: Vec<Profile>,
     pub active: usize,
     pub bookmarks: Vec<Link>,
-    pub theme: String,
+    #[serde(default, skip_serializing_if = "BookmarkFolders::empty")]
+    pub bookmark_folders: BookmarkFolders,
+    #[serde(default, skip_serializing_if = "FolderStyles::is_empty")]
+    pub folder_styles: FolderStyles,
+    pub theme: Theme,
     pub hide_nsfw: bool,
     pub hide_crygup: bool,
     pub installed_grid: bool,
@@ -132,11 +210,11 @@ impl Snapshot {
     pub fn valid(&self) -> bool {
         matches!(self.version, 1 | 2)
             && self.rules.valid()
-            && ["System", "Dark", "Light"].contains(&self.theme.as_str())
             && self.profiles.len() <= 100
             && self.active < self.profiles.len()
             && self.bookmarks.len() <= 5000
             && self.bookmarks.iter().all(Link::valid)
+            && self.bookmark_folders.valid(&self.bookmarks, &self.folder_styles)
             && self.profiles.iter().all(|p| {
                 name(&p.name)
                     && match &p.autoexec {

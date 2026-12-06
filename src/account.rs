@@ -98,7 +98,9 @@ fn snapshot(root: &Path, l: &Library, ctx: &Context) -> Result<Snapshot, String>
         profiles,
         active: l.active,
         bookmarks: l.bookmarks.iter().map(Link::listing).collect(),
-        theme: format!("{:?}", l.theme),
+        bookmark_folders: l.bookmark_folders.clone(),
+        folder_styles: l.folder_styles.clone(),
+        theme: l.appearance(),
         hide_nsfw: l.hide_nsfw,
         hide_crygup: l.hide_crygup_tab,
         installed_grid: grid("installed"),
@@ -143,6 +145,54 @@ pub struct Panel {
     attempted: Option<i64>,
 }
 impl Panel {
+    fn sign_in(&mut self, ctx: &Context) {
+        let (tx, rx) = mpsc::channel();
+        self.open = true;
+        self.cancel = Some(tx);
+        let browser = ctx.clone();
+        self.run(ctx, move |_| auth::sign_in(&browser, rx).map(Reply::Login));
+    }
+
+    fn refresh(&mut self) {
+        self.user = None;
+        self.due = Some(Instant::now());
+    }
+
+    pub fn settings(&mut self, ui: &mut egui::Ui) {
+        use crate::settings::action_group;
+        use egui::{Button, vec2};
+        if self.token.is_empty() {
+            let mut row = action_group(ui, "Steam", "Sync your profiles, bookmarks and settings.", 160.);
+            if row.add_enabled(!self.syncing(), Button::new("Sign in with Steam")
+                .min_size(vec2(160., 38.))).clicked() {
+                self.sign_in(ui.ctx());
+            }
+        } else {
+            let detail = if self.attention() { self.hint() }
+                else if self.syncing() { "Checking for changes…" }
+                else { "Signed in with Steam" };
+            let mut row = action_group(ui, self.label(), detail, 328.);
+            let ready = !self.syncing();
+            let can_delete = self.check.as_ref().is_some_and(|c| c.info.backup.data.is_some());
+            if row.add_enabled(ready, Button::new("Refresh").min_size(vec2(83., 38.))).clicked() {
+                self.refresh();
+            }
+            if row.add_enabled(ready, Button::new("Sign out").min_size(vec2(83., 38.))).clicked() {
+                self.logout();
+            }
+            if row.add_enabled(ready && can_delete, Button::new("Delete cloud data")
+                .min_size(vec2(146., 38.))).on_disabled_hover_text("No cloud data to delete.")
+                .clicked() {
+                self.open = true;
+                self.view = View::Delete;
+            }
+        }
+    }
+
+    pub fn syncing(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn load() -> Self {
         Self {
             token: auth::remembered(),
@@ -262,7 +312,7 @@ impl Panel {
     fn logout(&mut self) {
         let token = std::mem::take(&mut self.token);
         *self = Self {
-            open: true,
+            open: self.open,
             ..Default::default()
         };
         if !auth::remember("") {
@@ -322,9 +372,6 @@ fn review(ui: &mut egui::Ui, s: &Snapshot, l: &Library, approved: &mut bool) -> 
 impl App {
     pub fn open_account(&mut self, _ctx: &Context) {
         self.account.open = true;
-        if !self.account.paused() {
-            self.account.refresh = None;
-        }
     }
     fn synchronize(&mut self, ctx: &Context, confirm: Option<i64>) {
         let p = &mut self.account;
@@ -375,6 +422,7 @@ impl App {
             && p.pending.is_none()
             && self.reorder.is_none()
             && self.install_choices.is_none()
+            && !self.sound.dirty()
             && !matches!(self.page, crate::Page::ConfigEditor | crate::Page::Autoexec)
             && p.view == View::Main
             && (p.open || ctx.memory(|m| m.top_modal_layer().is_none()))
@@ -407,10 +455,7 @@ impl App {
             if p.token.is_empty(){
                 ui.label("Sign in to sync profiles, online mods, bookmarks, settings and Autoexec.");
                 if ui.add(crate::ui_button(ui,"Sign in with Steam")).clicked(){
-                    let (tx,rx)=mpsc::channel();
-                    p.cancel=Some(tx);
-                    let browser=ctx.clone();
-                    p.run(ctx,move |_|auth::sign_in(&browser,rx).map(Reply::Login));
+                    p.sign_in(ctx);
                 }
                 return
             }
@@ -456,7 +501,7 @@ impl App {
                     }
                     View::Replace|View::Delete=>{
                         let delete=p.view==View::Delete;
-                        ui.label(if delete{"Delete your synced profiles, Autoexec commands, bookmarks and settings from deadlock.crygup.com and sign out here? Your Steam account and files on every device stay in place."}else{"Use this device’s profiles and settings on your account? This replaces the account copy."});
+                        ui.label(if delete{"Delete all profiles, Autoexec commands, bookmarks and settings saved on lacrima.crygup.com? This signs you out here. Your Steam account and local files stay in place."}else{"Use this device’s profiles and settings on your account? This replaces the account copy."});
                         ui.horizontal(|ui|{
                             if ui.button("Back").clicked(){p.view=View::Main;}
                             if ui.add_enabled(!busy,crate::ui_button(ui,if delete{"Delete and sign out"}else{"Replace account copy"})).clicked(){
@@ -474,9 +519,9 @@ impl App {
             }
             ui.separator();
             ui.horizontal_wrapped(|ui|{
-                if ui.button("Refresh").clicked(){p.due=Some(now);p.user=None;}
+                if ui.button("Refresh").clicked(){p.refresh();}
                 if ui.button("Sign out").clicked(){p.logout();return}
-                if can_delete && ui.button("Delete cloud save").clicked(){p.view=View::Delete;}
+                if can_delete && ui.button("Delete cloud data").clicked(){p.view=View::Delete;}
             });
         });
         if modal.should_close() || !p.open {

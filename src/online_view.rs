@@ -228,7 +228,7 @@ pub struct Catalog {
     crygup_open: bool,
     crygup_pending: Option<Receiver<bool>>,
     crygup_offline: bool,
-    bookmark_query: String,
+    pub folders: crate::bookmarks::Browser,
     query: String,
     sites: Vec<Site>,
     filters: online::Filters,
@@ -257,6 +257,7 @@ struct Expanded {
 pub enum CatalogAction {
     Rule(crate::mod_menu::Change),
     Bookmark(Listing),
+    ChooseFolder(Listing),
     Install(Listing),
     Uninstall(usize),
 }
@@ -266,6 +267,14 @@ pub struct InstalledMedia {
     details: HashMap<String, (Listing, Expanded)>,
     open: Option<String>,
     previews: Previews,
+}
+
+impl crate::App {
+    pub(super) fn expire_mod_previews(&mut self) {
+        // Use the last poll so visible cards survive a long sleep or a minimized window.
+        self.online.previews.expire(self.checked);
+        self.installed_media.previews.expire(self.checked);
+    }
 }
 
 impl InstalledMedia {
@@ -653,10 +662,10 @@ impl Catalog {
     pub(super) fn position(&self) -> (Tab, usize, usize) {
         (
             self.tab,
-            if self.tab == Tab::Browse {
-                self.page.max(1)
-            } else {
-                1
+            match self.tab {
+                Tab::Browse => self.page.max(1),
+                Tab::Bookmarks => self.folders.view,
+                Tab::Crygup => 1,
             },
             self.revision,
         )
@@ -665,6 +674,10 @@ impl Catalog {
     pub(super) fn revisit(&mut self, tab: Tab, page: usize, revision: usize) {
         self.tab = tab;
         self.expanded = None;
+        if tab == Tab::Bookmarks && self.folders.view != page {
+            self.folders.view = page;
+            self.folders.query.clear();
+        }
         if tab == Tab::Browse
             && revision == self.revision
             && self.page != page
@@ -853,16 +866,37 @@ impl Catalog {
         }
         let mut grid = false;
         if self.tab != Tab::Browse {
+            let folders = self.tab == Tab::Bookmarks;
+            let before = self.folders.view;
+            if folders {
+                self.folders.back_link(ui, &library.bookmark_folders);
+            }
+            let toolbar_width = self.folders.toolbar_width();
+            let wide = ui.available_width() >= toolbar_width + 240.;
             ui.horizontal(|ui| {
                 let (query, hint) = if self.tab == Tab::Crygup {
                     (&mut self.crygup_query, "Search crygup's mods")
                 } else {
-                    (&mut self.bookmark_query, "Search bookmarks")
+                    (&mut self.folders.query, "Search bookmarks")
                 };
-                let width = ui.available_width() - VIEW_WIDTH - ui.spacing().item_spacing.x;
+                let gap = ui.spacing().item_spacing.x;
+                let mut width = ui.available_width() - VIEW_WIDTH - gap;
+                if folders && wide {
+                    width -= toolbar_width + gap;
+                }
                 catalog_search(ui, width, query, hint);
+                if folders && wide {
+                    self.folders.toolbar(ui, library, busy);
+                }
                 grid = view_picker(ui, "online");
             });
+            if folders && !wide {
+                ui.horizontal_wrapped(|ui| self.folders.toolbar(ui, library, busy));
+            }
+            if self.folders.view != before {
+                self.expanded = None;
+                self.folders.query.clear();
+            }
         } else {
             let wide = ui.available_width() >= 810.0;
             let mut changed = ui
@@ -966,11 +1000,15 @@ impl Catalog {
             let (rows, query) = if self.tab == Tab::Crygup {
                 (catalog.rows.as_slice(), &self.crygup_query)
             } else {
-                (bookmarks, &self.bookmark_query)
+                (bookmarks, &self.folders.query)
             };
             let query = query.trim().to_lowercase();
+            let folders = &library.bookmark_folders;
+            let branch = (self.tab == Tab::Bookmarks && self.folders.view != 0)
+                .then(|| folders.branch(self.folders.view));
             let rows: Vec<_> = rows
                 .iter()
+                .filter(|row| branch.as_ref().is_none_or(|ids| ids.contains(&folders.location(row))))
                 .map(|row| {
                     if self.tab == Tab::Bookmarks && row.origin.site == Site::Crygup {
                         catalog
@@ -1002,11 +1040,20 @@ impl Catalog {
         if !library.rules.empty() {
             rows.retain(|row| !crate::mod_menu::excluded(&library.rules, row));
         }
+        let pagination = if self.tab == Tab::Browse { 37. } else { 0. };
         egui::ScrollArea::vertical()
-            .id_salt(("online mods", self.tab, self.revision, self.page))
-            .max_height((ui.available_height() - 37.0).max(0.0))
+            .id_salt(("online mods", self.tab, self.revision, self.position().1))
+            .max_height((ui.available_height() - pagination).max(0.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let before = self.folders.view;
+                let has_folders = self.tab == Tab::Bookmarks && self.folders.cards(ui, library, grid, busy);
+                if self.folders.view != before {
+                    self.expanded = None;
+                }
+                if has_folders && !rows.is_empty() {
+                    ui.separator();
+                }
                 if !errors.is_empty() {
                     for error in errors {
                         ui.label(RichText::new(error).color(colors(ui).error));
@@ -1014,9 +1061,11 @@ impl Catalog {
                     retry = ui
                         .add_enabled(!loading, egui::Button::new("Retry search"))
                         .clicked();
-                } else if rows.is_empty() {
+                } else if rows.is_empty() && !has_folders {
                     ui.label(
-                        RichText::new(if self.tab == Tab::Bookmarks {
+                        RichText::new(if self.tab == Tab::Bookmarks && self.folders.query.is_empty() {
+                            "No bookmarks here. Right-click a mod to add it to a folder."
+                        } else if self.tab == Tab::Bookmarks {
                             "No bookmarks found."
                         } else {
                             "No online mods match the search."
@@ -1025,7 +1074,7 @@ impl Catalog {
                     );
                 }
                 cards(ui, grid, &rows, |ui, &row, kind| {
-                    let marked = bookmarks.iter().any(|b| b.origin.matches(&row.origin));
+                    let marked = self.tab == Tab::Bookmarks || bookmarks.iter().any(|b| b.origin.matches(&row.origin));
                     let bookmark_label = if marked {
                         "Remove bookmark"
                     } else {
@@ -1036,7 +1085,7 @@ impl Catalog {
                         let button = if installed.is_some() {
                             egui::Button::new("Uninstall")
                         } else if row.downloadable {
-                            primary("Install")
+                            primary(ui, "Install")
                         } else {
                             egui::Button::new("Unavailable")
                         };
@@ -1184,7 +1233,17 @@ impl Catalog {
                                             ui.id().with("bookmark"),
                                             Sense::click(),
                                         )
-                                        .on_hover_text(bookmark_label);
+                                        .on_hover_ui(|ui| {
+                                            ui.label(bookmark_label);
+                                            if let Some(saved) = bookmarks.iter().find(|b| b.origin.matches(&row.origin)) {
+                                                let folders = &library.bookmark_folders;
+                                                ui.weak(folders.label(folders.location(saved)));
+                                            }
+                                            ui.weak("Right-click to choose a folder.");
+                                        });
+                                    mark.context_menu(|ui| {
+                                        crate::mod_menu::menu(ui, row, bookmarks, &library.rules, busy, &mut install);
+                                    });
                                     if !busy && mark.hovered() {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                         ui.painter().rect_filled(
@@ -1236,6 +1295,10 @@ impl Catalog {
                                                 install =
                                                     Some(CatalogAction::Bookmark(row.clone()));
                                             }
+                                            let folder_button = if marked { "Move to folder" } else { "Bookmark in folder" };
+                                            if ui.add_enabled(!busy, egui::Button::new(folder_button).min_size(MOD_ACTION_SIZE)).clicked() {
+                                                install = Some(CatalogAction::ChooseFolder(row.clone()));
+                                            }
                                         });
                                     });
                                     if closed
@@ -1245,6 +1308,7 @@ impl Catalog {
                                                 Some(
                                                     CatalogAction::Install(_)
                                                         | CatalogAction::Uninstall(_)
+                                                        | CatalogAction::ChooseFolder(_)
                                                 )
                                             ))
                                     {
@@ -1326,7 +1390,7 @@ fn page_arrow(ui: &mut Ui, next: bool, enabled: bool) -> bool {
     arrow(ui, next, enabled, label)
 }
 
-fn arrow(ui: &mut Ui, next: bool, enabled: bool, label: &str) -> bool {
+pub(super) fn arrow(ui: &mut Ui, next: bool, enabled: bool, label: &str) -> bool {
     let button = ui
         .add_enabled(
             enabled,

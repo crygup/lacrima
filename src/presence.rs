@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
 };
 
-const ART: &str = "https://api.crygup.com/deadlock-status";
+const ART: &str = "https://lacrima.crygup.com/deadlock-status";
 pub(crate) const APP: &str = "1577616391702323310";
 const SECRET_PREFIX: &str = "deadlock-party-v1:";
 const MAX_PARTY_SIZE: u8 = 6;

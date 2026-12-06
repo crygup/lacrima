@@ -17,7 +17,7 @@ use std::{
 #[path = "../site/src/catalog.rs"]
 mod catalog;
 
-const CRYGUP_URL: &str = "https://deadlock.crygup.com/assets/mods/";
+const CRYGUP_URL: &str = "https://lacrima.crygup.com/assets/mods/";
 pub const BUILD_TOOLS_FILE: &str = "crygup's build tools.vpk";
 
 // Early local installs have no origin. Only exact published copies qualify for an update.
@@ -473,7 +473,9 @@ pub(crate) fn curl(url: &str, max_size: u64, seconds: u32, params: &[(&str, &str
         "--proto-redir",
         "=https",
         "--max-redirs",
-        if url.starts_with("https://deadlock.crygup.com/") {
+        if url.starts_with("https://lacrima.crygup.com/")
+            || url.starts_with("https://api.github.com/repos/crygup/lacrima/")
+        {
             "0"
         } else {
             "5"
@@ -544,12 +546,19 @@ struct DmmMod {
     category: Option<String>,
     downloadable: bool,
     thumbnail_url: Option<String>,
-    #[serde(default)]
-    images: Vec<String>,
+    #[serde(default, rename = "images", deserialize_with = "first_image")]
+    cover: Option<String>,
     remote_url: Option<String>,
     download_count: Option<u64>,
     remote_updated_at: Option<String>,
     remote_added_at: Option<String>,
+}
+
+// Details fetch the full gallery separately. Keep just the cover in the search index.
+fn first_image<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    Ok(Vec::<String>::deserialize(de)?.into_iter().next())
 }
 
 #[derive(Deserialize)]
@@ -833,7 +842,7 @@ fn list(
                         .as_ref()
                         .filter(|url| !url.is_empty())
                         .cloned()
-                        .or_else(|| item.images.first().map(|url| small_image(url))),
+                        .or_else(|| item.cover.as_deref().map(small_image)),
                     page: item.remote_url.clone(),
                     downloadable: item.downloadable,
                     downloads: item.download_count.unwrap_or_default(),

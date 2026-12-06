@@ -9,6 +9,7 @@ use std::{
 };
 use windows_sys::Win32::Security::Credentials::*;
 
+// Keep the local Credential Manager key so existing Steam sessions survive the site move.
 const TARGET: *const u16 = windows_sys::w!("deadlock.crygup.com/manager");
 pub const EXPIRED: &str = "Sign in with Steam again.";
 
@@ -71,7 +72,7 @@ pub fn request<T: serde::de::DeserializeOwned>(
             serde_json::to_string(&body).unwrap()
         ));
     }
-    let network = || "Could not reach deadlock.crygup.com. Try again.".to_string();
+    let network = || "Could not reach lacrima.crygup.com. Try again.".to_string();
     let mut cmd = system_tool("curl.exe")
         .args([
             "-q",
@@ -86,6 +87,8 @@ pub fn request<T: serde::de::DeserializeOwned>(
             "-",
             "--header",
             "Content-Type: application/json",
+            "--header",
+            "X-Lacrima-Account: 4",
             "--write-out",
             "%{http_code}",
             "-X",

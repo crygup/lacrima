@@ -23,6 +23,7 @@ use windows_sys::Win32::{
 const APP_ID: &str = "1422450";
 const GAME_EXE: &str = "game/bin/win64/deadlock.exe";
 const GAME_INFO: &str = "game/citadel/gameinfo.gi";
+pub(crate) const FIRST_MOD: usize = 4;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Mod {
@@ -40,6 +41,8 @@ pub struct Profile {
     pub graphics: crate::performance::Graphics,
     #[serde(default, skip_serializing_if = "Autoexec::is_default")]
     pub autoexec: Autoexec,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sounds: crate::sound::Edits,
     pub name: String,
     pub mods: Vec<Mod>,
 }
@@ -91,12 +94,21 @@ pub struct Library {
     bundled_installed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<crate::online::Listing>,
+    #[serde(default, skip_serializing_if = "crate::cloud::BookmarkFolders::empty")]
+    pub bookmark_folders: crate::cloud::BookmarkFolders,
+    #[serde(default, skip_serializing_if = "crate::cloud::FolderStyles::is_empty")]
+    pub folder_styles: crate::cloud::FolderStyles,
     #[serde(default)]
     pub hide_nsfw: bool,
     #[serde(default)]
     pub hide_crygup_tab: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_update_app: bool,
     #[serde(default = "default_theme", alias = "light_mode", deserialize_with = "read_theme")]
     pub theme: ThemePreference,
+    // Older builds can still read the base theme when a color theme is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<crate::cloud::Theme>,
     pub install: Option<PathBuf>,
     pub profiles: Vec<Profile>,
     pub active: usize,
@@ -126,13 +138,18 @@ impl Default for Library {
             rules:Default::default(),
             hide_nsfw: false,
             hide_crygup_tab: false,
+            auto_update_app: false,
             bundled_installed: false,
             theme: default_theme(),
+            tint: None,
             bookmarks: Vec::new(),
+            bookmark_folders: Default::default(),
+            folder_styles: Default::default(),
             install: None,
             profiles: vec![Profile {
                 graphics: Default::default(),
                 autoexec: Default::default(),
+                sounds: Default::default(),
                 name: "Default".into(),
                 mods: Vec::new(),
             }],
@@ -169,13 +186,18 @@ pub(crate) fn read_library(file: File) -> Result<Library> {
             rules:Default::default(),
             hide_nsfw: false,
             hide_crygup_tab: false,
+            auto_update_app: false,
             bundled_installed: false,
             theme: default_theme(),
+            tint: None,
             bookmarks: Vec::new(),
+            bookmark_folders: Default::default(),
+            folder_styles: Default::default(),
             install,
             profiles: vec![Profile {
                 graphics: Default::default(),
                 autoexec: Default::default(),
+                sounds: Default::default(),
                 name: "Default".into(),
                 mods,
             }],
@@ -811,6 +833,7 @@ fn prepare(root: &Path, install: &Path, profile: Option<&Profile>) -> Result<Pat
     profile.graphics.apply(&mut config)?;
     let addons = citadel.join("addons");
     fs::create_dir(&addons)?;
+    crate::sound::stage(install, &addons, &profile.sounds)?;
     let enabled: Vec<_> = profile.mods.iter().filter(|m| m.enabled).cloned().collect();
 
     let repaired = crate::repairs::launch_files(root, install, &enabled)?;
@@ -823,7 +846,7 @@ fn prepare(root: &Path, install: &Path, profile: Option<&Profile>) -> Result<Pat
             .unwrap_or_else(|| folder.join("pak_dir.vpk"));
         let parts = resources.files(&input).map_err(|error| format!("{}: {error}", item.name))?;
         for (source, suffix) in parts {
-            let target = addons.join(format!("pak{:02}{suffix}", index + 3));
+            let target = addons.join(format!("pak{:02}{suffix}", index + FIRST_MOD));
             if fs::hard_link(&source, &target).is_err() {
                 fs::copy(source, target)?;
             }

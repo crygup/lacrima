@@ -504,7 +504,7 @@ pub fn manifest(index: &Path, item: &Mod) -> Result<Option<Manifest>> {
 
 // Replace only the runtime link, at the same load priority. Never write through a hard link.
 pub fn stage(addons: &Path, m: &Manifest, state: &Store) -> Result<()> {
-    let target = addons.join(format!("pak{:02}_dir.vpk", m.mod_index + 3));
+    let target = addons.join(format!("pak{:02}_dir.vpk", m.mod_index + crate::deadlock::FIRST_MOD));
     let a = Archive::open(&target)?;
     let mut scripts = BTreeMap::<_, BTreeMap<_, _>>::new();
     for f in &m.fields {

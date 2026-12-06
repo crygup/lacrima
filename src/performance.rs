@@ -28,7 +28,7 @@ impl Default for Catalog {
 
 fn hosted() -> Option<Vec<Entry>> {
     let output = crate::online::curl(
-        "https://deadlock.crygup.com/assets/presets/catalog.json",
+        "https://lacrima.crygup.com/assets/presets/catalog.json",
         presets::MAX_BYTES,
         10,
         &[],

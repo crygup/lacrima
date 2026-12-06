@@ -289,6 +289,7 @@ fn import_archive(
     let mut profile = Profile {
         graphics: Default::default(),
         autoexec: Default::default(),
+        sounds: Default::default(),
         name: unique_name(library, name.unwrap_or(&manifest.name)),
         mods: Vec::new(),
     };
@@ -296,6 +297,7 @@ fn import_archive(
     if let Some(index) = duplicate_of {
         profile.graphics = library.profiles[index].graphics.clone();
         profile.autoexec = library.profiles[index].autoexec.clone();
+        profile.sounds = library.profiles[index].sounds.clone();
     }
     let mut folders = Vec::new();
     let mut remaining = if shared {
@@ -368,7 +370,7 @@ fn import_archive(
 }
 
 const SHARE_LIMIT: u64 = 64 * 1024 * 1024;
-const ENDPOINT: &str = "https://api.crygup.com/deadlock-profiles/";
+const ENDPOINT: &str = "https://lacrima.crygup.com/deadlock-profiles/";
 
 pub fn normalize_code(input: &str) -> Option<String> {
     static PATTERN: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {

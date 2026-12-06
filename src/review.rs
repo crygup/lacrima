@@ -185,7 +185,7 @@ impl App {
                                 }
                             }
                             ui.horizontal_wrapped(|ui| {
-                                if (m.origin.is_some() || online::crygup_catalog().rows.iter().any(|r| r.installed_as(m))) && ui.add(primary("Reinstall")).clicked() {
+                                if (m.origin.is_some() || online::crygup_catalog().rows.iter().any(|r| r.installed_as(m))) && ui.add(primary(ui, "Reinstall")).clicked() {
                                     fix = Some(Fix::Reinstall(i, false));
                                 }
                                 if m.origin.is_none() && ui.button("Choose VPK").clicked() {
@@ -202,12 +202,12 @@ impl App {
                             ui.label(format!("{} requires {}.", mods[parent].name, r.name));
                             if let Some(i) = target {
                                 ui.label("The required mod is disabled.");
-                                if ui.add(primary("Enable required mod")).clicked() {
+                                if ui.add(primary(ui, "Enable required mod")).clicked() {
                                     fix = Some(Fix::Toggle(vec![i], true));
                                 }
                             } else {
                                 ui.label("No linked copy in this profile. Check local mods before installing.");
-                                if ui.add(primary("Install required mod")).on_hover_text(format!("GameBanana mod {}", r.id)).clicked() {
+                                if ui.add(primary(ui, "Install required mod")).on_hover_text(format!("GameBanana mod {}", r.id)).clicked() {
                                     fix = Some(Fix::Install(r.listing()));
                                 }
                             }
@@ -275,7 +275,7 @@ impl App {
                                     for &i in &list {
                                         ui.label(&mods[i].name);
                                     }
-                                    if ui.add(primary("Disable listed mods")).clicked() {
+                                    if ui.add(primary(ui, "Disable listed mods")).clicked() {
                                         fix = Some(Fix::Toggle(list, false));
                                     }
                                 });
@@ -288,7 +288,7 @@ impl App {
                         }
                         block(ui, "Update available", |ui| {
                             ui.label(&row.name);
-                            if ui.add(primary("Update mod")).clicked() {
+                            if ui.add(primary(ui, "Update mod")).clicked() {
                                 fix = Some(Fix::Update(folder.clone(), row.clone()));
                             }
                         });

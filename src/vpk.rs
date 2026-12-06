@@ -54,7 +54,7 @@ pub fn config_sources(index: &Path) -> Result<(Option<Vec<u8>>, bool)> {
 
 type Package = (Vec<(PathBuf, String)>, Option<Vec<u8>>);
 
-fn resource_name(folder: &[u8], name: &[u8], ext: &[u8]) -> String {
+pub(crate) fn resource_name(folder: &[u8], name: &[u8], ext: &[u8]) -> String {
     let [folder, name, ext] = [folder, name, ext].map(String::from_utf8_lossy);
     let mut path = if folder == " " {
         format!("{name}.{ext}")
@@ -160,6 +160,53 @@ fn inline_entry(tree: &mut Vec<u8>, resource: &[u8], offset: u32) {
     tree.extend([0xff, 0xff]);
 }
 
+// Reserve the directory first so even a large set of edits only holds one clip in memory.
+pub fn write_sounds<'a>(
+    out: &Path,
+    paths: impl Iterator<Item = &'a str>,
+    render: impl Fn(&str) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let mut folders = BTreeMap::<&str, Vec<_>>::new();
+    for path in paths {
+        let (folder, name) = path.strip_suffix(".vsnd_c")
+            .and_then(|p| p.rsplit_once('/')).ok_or("Invalid sound name.")?;
+        folders.entry(folder).or_default().push((name, path));
+    }
+    let mut tree = b"vsnd_c\0".to_vec();
+    let mut entries = Vec::new();
+    for (folder, clips) in folders {
+        tree.extend(folder.bytes());
+        tree.push(0);
+        for (name, path) in clips {
+            tree.extend(name.bytes());
+            tree.push(0);
+            entries.push((path, tree.len()));
+            tree.extend([0; 18]);
+        }
+        tree.push(0);
+    }
+    if entries.is_empty() { return Ok(()); }
+    tree.pop(); // inline_package ends the last folder, extension and directory.
+    let mut header = inline_package(tree, &[]);
+    let mut file = File::create_new(out)?;
+    file.seek(SeekFrom::Start(header.len() as u64))?;
+    let mut length = 0u32;
+    let mut entry = Vec::with_capacity(18);
+    for (path, at) in entries {
+        let sound = render(path)?;
+        entry.clear();
+        inline_entry(&mut entry, &sound, length);
+        header[28 + at..28 + at + 18].copy_from_slice(&entry);
+        length = length.checked_add(u32::try_from(sound.len())?)
+            .ok_or("Sound edits exceed the 4 GB package limit.")?;
+        file.write_all(&sound)?;
+    }
+    header[12..16].copy_from_slice(&length.to_le_bytes());
+    file.rewind()?;
+    file.write_all(&header)?;
+    Ok(())
+}
+
 fn inline_package(mut tree: Vec<u8>, resource: &[u8]) -> Vec<u8> {
     let length = resource.len() as u32;
     tree.extend([0, 0, 0]);
@@ -197,12 +244,13 @@ fn gem_adapter(mut data: Vec<u8>) -> Option<Vec<u8>> {
     Some(data)
 }
 
+#[derive(Clone, Copy)]
 pub struct Resource {
     pub crc: u32,
     archive: u16,
     pub preload: u16,
     offset: u64,
-    size: usize,
+    pub size: usize,
     entry: u64,
 }
 
@@ -212,6 +260,19 @@ pub struct Archive {
 }
 
 impl Archive {
+    // Let catalogs build a compact, filtered index without retaining unrelated entries.
+    pub fn scan(
+        index: &Path,
+        visit: impl FnMut(&[u8], &[u8], &[u8], Resource),
+    ) -> Result<Self> {
+        let (parts, _) = inspect(index, visit)?;
+        Ok(Self { parts, entries: BTreeMap::new() })
+    }
+
+    pub fn with_entries(&self, entries: BTreeMap<String, Resource>) -> Self {
+        Self { parts: self.parts.clone(), entries }
+    }
+
     pub fn open(index: &Path) -> Result<Self> {
         let mut entries = BTreeMap::new();
         let mut duplicate = false;

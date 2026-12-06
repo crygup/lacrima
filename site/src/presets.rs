@@ -113,7 +113,7 @@ impl Entry {
                 "https://github.com/Sqooky/OptimizationLock"
                     | "https://github.com/dacooderr/OptiLock"
                     | "https://docs.deadlockmods.app/using-mod-manager/customization#performance-configs"
-                    | "https://deadlock.crygup.com/"
+                    | "https://lacrima.crygup.com/"
             )
             && self.settings.keys().any(|k| k != PARTICLE_LIGHTS)
             && STANDARD

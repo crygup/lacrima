@@ -18,13 +18,17 @@ mod repairs;
 mod account;
 mod wardrobe;
 mod mod_menu;
+mod bookmarks;
 #[path = "../accounts/src/model.rs"]
 mod cloud;
 mod review;
 mod reorder;
 mod performance;
 mod settings;
+mod theme;
+mod sound;
 mod updates;
+mod app_update;
 mod vpk;
 mod window;
 
@@ -52,7 +56,9 @@ const GOLD: Color32 = Color32::from_rgb(232, 189, 125);
 const IVORY: Color32 = Color32::from_rgb(248, 237, 219);
 const MUTED: Color32 = Color32::from_rgb(168, 167, 184);
 const RED: Color32 = Color32::from_rgb(244, 151, 142);
+#[derive(Clone, Copy)]
 struct Palette {
+    primary: Color32,
     base: Color32,
     side: Color32,
     panel: Color32,
@@ -66,10 +72,11 @@ struct Palette {
     pressed: Color32,
     selected: Color32,
 }
-fn palette(dark: bool) -> Palette {
+fn default_colors(dark: bool) -> Palette {
     let rgb = Color32::from_rgb;
     if dark {
         Palette {
+            primary: GOLD,
             base: BASE,
             side: SIDE,
             panel: PANEL,
@@ -85,6 +92,7 @@ fn palette(dark: bool) -> Palette {
         }
     } else {
         Palette {
+            primary: GOLD,
             base: rgb(246, 243, 237),
             side: rgb(235, 231, 223),
             panel: rgb(255, 253, 249),
@@ -101,13 +109,22 @@ fn palette(dark: bool) -> Palette {
     }
 }
 fn colors(ui: &egui::Ui) -> Palette {
-    palette(ui.visuals().dark_mode)
+    palette(ui.ctx())
+}
+
+fn palette(ctx: &Context) -> Palette {
+    if !ctx.style().visuals.dark_mode {
+        return default_colors(false);
+    }
+    ctx.data(|d| d.get_temp(egui::Id::new("dark palette")))
+        .unwrap_or_else(|| default_colors(true))
 }
 
 const MOD_ACTION_SIZE: Vec2 = Vec2::new(132.0, 28.0);
 
 fn temporary_notice(message: &str) -> bool {
-    message.starts_with("Installed ")
+    matches!(message, "App update available." | "No app updates available.")
+        || message.starts_with("Installed ")
         || message.starts_with("Uninstalled ")
         || (message.starts_with("Updated ") && !message.contains('\n'))
         || message.starts_with("Repair applied.")
@@ -136,6 +153,7 @@ fn main() -> eframe::Result {
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png"))
         .expect("Invalid embedded app icon");
+    let (restart, restarted) = mpsc::channel();
     let result = eframe::run_native(
         "lacrima",
         eframe::NativeOptions {
@@ -149,13 +167,13 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         Box::new(|creation| {
-            style(&creation.egui_ctx);
+            load_fonts(&creation.egui_ctx);
             let root = invite_launch::data_dir()?;
             let (lock, mut library) = deadlock::open_library(&root)?;
             if let Err(error) = invite_launch::register() {
                 invite_launch::log_error(&root, &error);
             }
-            creation.egui_ctx.set_theme(library.theme);
+            theme::apply(&creation.egui_ctx, &library);
             let steam =
                 deadlock::steam_root().ok_or("Steam is required to open lacrima.")?;
             if !library
@@ -170,10 +188,12 @@ fn main() -> eframe::Result {
             }
             let brand = load_logo(&creation.egui_ctx, include_bytes!("../assets/lacrima-wordmark.png"));
             window::install(creation)?;
-            Ok(Box::new(App {
+            let mut app = App {
+                app_update: app_update::Updater::new(restart),
                 _lock: lock,
                 account: account::Panel::load(),
                 wardrobe: Default::default(),
+                sound: Default::default(),
                 root,
                 library,
                 steam: Some(steam),
@@ -207,9 +227,14 @@ fn main() -> eframe::Result {
                 work: None,
                 status: deadlock::processes().ok(),
                 checked: Instant::now(),
-            }))
+            };
+            app.restore_updated_page();
+            Ok(Box::new(app))
         }),
     );
+    if let Ok(launch) = restarted.try_recv() {
+        launch.reopen();
+    }
     if let Err(error) = &result {
         rfd::MessageDialog::new()
             .set_title("lacrima")
@@ -220,11 +245,10 @@ fn main() -> eframe::Result {
     result
 }
 
-fn style(ctx: &Context) {
-    ctx.set_theme(egui::ThemePreference::Dark);
+fn style(ctx: &Context, dark: Palette) {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let mut settings = (*ctx.style_of(theme)).clone();
-        let p = palette(theme == egui::Theme::Dark);
+        let p = if theme == egui::Theme::Dark { dark } else { default_colors(false) };
         settings.visuals = if theme == egui::Theme::Dark {
             egui::Visuals::dark()
         } else {
@@ -234,6 +258,9 @@ fn style(ctx: &Context) {
         settings.visuals.panel_fill = p.base;
         settings.visuals.window_fill = p.panel;
         settings.visuals.extreme_bg_color = p.side;
+        settings.visuals.window_stroke = Stroke::new(1.0_f32, p.line);
+        settings.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.line);
+        settings.visuals.hyperlink_color = p.accent;
         settings.visuals.widgets.inactive.bg_fill = p.control;
         settings.visuals.widgets.inactive.weak_bg_fill = p.control;
         settings.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
@@ -259,6 +286,9 @@ fn style(ctx: &Context) {
         settings.spacing.button_padding = Vec2::new(11.0, 6.0);
         ctx.set_style_of(theme, settings);
     }
+}
+
+fn load_fonts(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     let heading = FontFamily::Name("Heading".into());
     let mut fallbacks = fonts.families[&FontFamily::Proportional].clone();
@@ -278,8 +308,8 @@ fn title(text: &str, size: f32) -> RichText {
     RichText::new(text).font(FontId::new(size, FontFamily::Name("Heading".into())))
 }
 
-fn primary(text: &str) -> Button<'_> {
-    Button::new(RichText::new(text).strong().color(SIDE)).fill(GOLD)
+fn primary<'a>(ui: &egui::Ui, text: &'a str) -> Button<'a> {
+    Button::new(RichText::new(text).strong().color(SIDE)).fill(colors(ui).primary)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -331,6 +361,7 @@ type WorkResult = Result<WorkUpdate, String>;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Wardrobe,
+    SoundEditor,
     Autoexec,
     Help,
     InstalledMods,
@@ -344,6 +375,7 @@ impl Page {
         match self {
             Self::InstalledMods => "Installed Mods",
             Self::Wardrobe => "Wardrobe",
+            Self::SoundEditor => "Sound Editor",
             Self::OnlineMods => "Online Mods",
             Self::Settings => "Settings",
             Self::Help => "Help",
@@ -354,7 +386,9 @@ impl Page {
 }
 
 struct App {
+    app_update: app_update::Updater,
     wardrobe: wardrobe::Wardrobe,
+    sound: sound::Editor,
     account: account::Panel,
     _lock: File,
     root: PathBuf,
@@ -551,7 +585,7 @@ impl App {
         egui::TopBottomPanel::bottom("profiles")
             .frame(
                 Frame::new()
-                    .fill(palette(ctx.style().visuals.dark_mode).side)
+                    .fill(palette(ctx).side)
                     .inner_margin(Margin::symmetric(17, 8)),
             )
             .show(ctx, |ui| {
@@ -605,20 +639,23 @@ impl App {
                             }
                         });
                     });
-                    if busy {
-                        ui.spinner();
-                        ui.label("Working…");
-                    } else if let Some((message, error)) = &self.notice {
-                        ui.add(
-                            egui::Label::new(RichText::new(message).color(if *error {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.app_update_button(ui);
+                        if busy {
+                            ui.label("Working…");
+                            ui.spinner();
+                        } else if let Some(message) = self.app_update.status() {
+                            ui.add(egui::Label::new(message).truncate()).on_hover_text(message);
+                        } else if let Some((message, error)) = &self.notice {
+                            let color = if *error {
                                 colors(ui).error
                             } else {
                                 colors(ui).muted.gamma_multiply(opacity)
-                            }))
-                            .truncate(),
-                        )
-                        .on_hover_text(message);
-                    }
+                            };
+                            ui.add(egui::Label::new(RichText::new(message).color(color)).truncate())
+                                .on_hover_text(message);
+                        }
+                    });
                 });
             });
     }
@@ -669,9 +706,9 @@ impl App {
                     ShareDialog::Code(code) => {
                         if ui.button("Copy code").clicked() { ctx.copy_text(code.clone()); }
                     }
-                    ShareDialog::Import(code, _) => submit = ui.add_enabled(profile::normalize_code(code).is_some(), primary("Import")).clicked(),
-                    ShareDialog::File(_) => submit = ui.add(primary("Choose file")).clicked(),
-                    ShareDialog::Export(_) => submit = ui.add(primary("Create code")).clicked(),
+                    ShareDialog::Import(code, _) => submit = ui.add_enabled(profile::normalize_code(code).is_some(), primary(ui, "Import")).clicked(),
+                    ShareDialog::File(_) => submit = ui.add(primary(ui, "Choose file")).clicked(),
+                    ShareDialog::Export(_) => submit = ui.add(primary(ui, "Create code")).clicked(),
                 }
                 ui.button("Close").clicked()
             }).inner
@@ -736,7 +773,7 @@ impl App {
             );
             ui.horizontal(|ui| {
                 (
-                    ui.add_enabled(!edit.name.trim().is_empty(), primary(verb))
+                    ui.add_enabled(!edit.name.trim().is_empty(), primary(ui, verb))
                         .clicked(),
                     ui.button("Cancel").clicked(),
                 )
@@ -789,7 +826,7 @@ impl App {
                     if ui.button("Cancel").clicked() {
                         self.delete_profile = None;
                     }
-                    if ui.add(primary("Delete profile")).clicked() {
+                    if ui.add(primary(ui, "Delete profile")).clicked() {
                         self.delete_profile = None;
                         if let Err(e) =
                             deadlock::delete_profile(&self.root, &mut self.library, index)
@@ -835,7 +872,7 @@ impl App {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.add(primary("Create Profile")).clicked() {
+                if ui.add(primary(ui, "Create Profile")).clicked() {
                     self.open_picker = false;
                     self.new_profile = Some(String::new());
                     ui.memory_mut(|m| m.request_focus(egui::Id::new("profile name")));
@@ -872,7 +909,7 @@ impl App {
                 let cancel = ui.button("Cancel").clicked();
                 let valid = !name.trim().is_empty();
                 let create =
-                    ui.add_enabled(valid, primary("Create")).clicked() || (valid && submit);
+                    ui.add_enabled(valid, primary(ui, "Create")).clicked() || (valid && submit);
                 (cancel, create)
             })
             .inner
@@ -883,6 +920,7 @@ impl App {
         } else if create {
             let mut next = self.library.clone();
             next.profiles.push(Profile {
+                sounds: Default::default(),
                 graphics: Default::default(),
                 autoexec: Default::default(),
                 name: profile::unique_name(&self.library, name),
@@ -951,8 +989,8 @@ impl App {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(palette(ctx.style().visuals.dark_mode).side)
-                    .inner_margin(Margin::same(20)),
+                    .fill(palette(ctx).side)
+                    .inner_margin(Margin::symmetric(20, if ctx.available_rect().height() < 460. { 10 } else { 20 })),
             )
             .show(ctx, |ui| {
                 if self.reorder.is_some() { ui.disable(); }
@@ -972,19 +1010,20 @@ impl App {
                     egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                     colors(ui).text,
                 );
-                ui.add_space(20.0 - ui.spacing().item_spacing.y);
+                ui.add_space((if compact { 10. } else { 20. }) - ui.spacing().item_spacing.y);
                 ui.add_enabled_ui(!busy && !running && self.library.install.is_some(), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
                         let (main, arrow) = ui
                             .scope(|ui| {
+                                let fill = colors(ui).primary;
                                 let widgets = &mut ui.visuals_mut().widgets;
-                                widgets.inactive.bg_fill = GOLD;
-                                widgets.inactive.weak_bg_fill = GOLD;
+                                widgets.inactive.bg_fill = fill;
+                                widgets.inactive.weak_bg_fill = fill;
                                 widgets.inactive.bg_stroke = Stroke::NONE;
-                                widgets.hovered.bg_fill = Color32::from_rgb(250, 208, 148);
+                                widgets.hovered.bg_fill = fill.lerp_to_gamma(Color32::WHITE, 0.24);
                                 widgets.hovered.weak_bg_fill = widgets.hovered.bg_fill;
-                                widgets.active.bg_fill = Color32::from_rgb(209, 160, 93);
+                                widgets.active.bg_fill = fill.lerp_to_gamma(SIDE, 0.14);
                                 widgets.active.weak_bg_fill = widgets.active.bg_fill;
                                 let main = ui.add(
                                     Button::new(
@@ -1052,34 +1091,21 @@ impl App {
                             });
                     });
                 });
-                sidebar_section(ui, "Mods");
-                for (page, icon) in [
-                    (Page::InstalledMods, SidebarIcon::Installed),
-                    (Page::OnlineMods, SidebarIcon::Globe),
-                    (Page::Wardrobe, SidebarIcon::Wardrobe),
-                ] {
-                    if sidebar_item(ui, page.title(), icon, self.page == page, true).clicked() {
-                        self.page = page;
-                        self.config_editor = None;
-                    }
-                }
-                sidebar_section(ui, "Other");
-                for (page, icon) in [
-                    (Page::Settings, SidebarIcon::Gear),
-                    (Page::ConfigEditor, SidebarIcon::Sliders),
-                    (Page::Autoexec, SidebarIcon::Terminal),
-                ] {
-                    if sidebar_item(ui, page.title(), icon, self.page == page, true).clicked()
-                        && self.page != page
-                    {
-                        self.page = page;
-                        self.config_editor = None;
-                        if page == Page::ConfigEditor {
-                            self.load_config_mods();
-                        }
-                    }
+                if compact {
+                    // Leave room for the three fixed actions, even when the user zooms in.
+                    egui::ScrollArea::vertical()
+                        .max_height((ui.available_height() - 88.).max(24.))
+                        .min_scrolled_height(24.)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| self.sidebar_pages(ui));
+                } else {
+                    self.sidebar_pages(ui);
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    if sidebar_item(ui, "Settings", SidebarIcon::Gear, self.page == Page::Settings, true).clicked() {
+                        self.page = Page::Settings;
+                        self.config_editor = None;
+                    }
                     if sidebar_item(ui, "Help", SidebarIcon::Help, self.page == Page::Help, true).clicked() {
                         self.page = Page::Help;
                         self.config_editor = None;
@@ -1091,22 +1117,52 @@ impl App {
             });
     }
 
+    fn sidebar_pages(&mut self, ui: &mut egui::Ui) {
+        sidebar_section(ui, "Mods");
+        let mod_update = self.page != Page::InstalledMods
+            && !self.updates.available.is_empty() && !self.updates.dismissed;
+        for (page, icon) in [
+            (Page::InstalledMods, SidebarIcon::Installed(mod_update)),
+            (Page::OnlineMods, SidebarIcon::Globe),
+            (Page::Wardrobe, SidebarIcon::Wardrobe),
+        ] {
+            let mut item = sidebar_item(ui, page.title(), icon, self.page == page, true);
+            if page == Page::InstalledMods && mod_update {
+                item = item.on_hover_text(self.updates.label());
+            }
+            if item.clicked() {
+                self.page = page;
+                self.config_editor = None;
+            }
+        }
+        sidebar_section(ui, "Other");
+        for (page, icon) in [
+            (Page::ConfigEditor, SidebarIcon::Sliders),
+            (Page::SoundEditor, SidebarIcon::Sound),
+            (Page::Autoexec, SidebarIcon::Terminal),
+        ] {
+            if sidebar_item(ui, page.title(), icon, self.page == page, true).clicked()
+                && self.page != page
+            {
+                self.page = page;
+                self.config_editor = None;
+                if page == Page::ConfigEditor {
+                    self.load_config_mods();
+                }
+            }
+        }
+    }
+
     fn update_banner(&mut self, ctx: &Context, ui: &mut egui::Ui, busy: bool) {
-        self.updates
-            .check(&self.root, &self.library.profile().mods, ctx);
         let count = self.updates.available.len();
         if count == 0 || self.updates.dismissed {
             self.updates.preview_open = false;
             return;
         }
         let mut updates = Vec::new();
-        let label = if count == 1 {
-            "1 mod update available".to_owned()
-        } else {
-            format!("{count} mod updates available")
-        };
+        let label = self.updates.label();
         Frame::new()
-            .fill(GOLD)
+            .fill(colors(ui).primary)
             .corner_radius(5)
             .inner_margin(Margin::symmetric(12, 7))
             .show(ui, |ui| {
@@ -1210,17 +1266,10 @@ impl App {
             }
             Some(online_view::CatalogAction::Bookmark(row)) => {
                 let mut next = self.library.clone();
-                if let Some(i) = next
-                    .bookmarks
-                    .iter()
-                    .position(|b| b.origin.matches(&row.origin))
-                {
-                    next.bookmarks.remove(i);
-                } else {
-                    next.bookmarks.push(row);
-                }
+                next.toggle_bookmark(row);
                 self.select_profile(next);
             }
+            Some(online_view::CatalogAction::ChooseFolder(row)) => self.online.folders.choose(row),
             Some(online_view::CatalogAction::Install(listing)) => self.download(ctx, listing),
             Some(online_view::CatalogAction::Uninstall(index)) => self.confirm_remove = Some(index),
             None => {}
@@ -1244,7 +1293,7 @@ impl App {
             if ui
                 .add_enabled(
                     !busy,
-                    primary("+ Add Mods").min_size(Vec2::new(ACTION_WIDTH, ROW_HEIGHT)),
+                    primary(ui, "+ Add Mods").min_size(Vec2::new(ACTION_WIDTH, ROW_HEIGHT)),
                 )
                 .clicked()
             {
@@ -1810,10 +1859,9 @@ fn edit_config(
         }
     }
     if item.fields.is_empty() {
-        ui.label("Open Universal Mod Manager in Deadlock's pause menu. Live settings apply without restarting the game.");
+        ui.label("Open Universal Mod Manager in Deadlock's pause menu.");
         return;
     }
-    ui.label("Changes apply when you select Start modded. If Deadlock is running, close it before editing and restart it to apply changes.");
     if item.fields[0].control.is_some() {
         ui.label("Override sets a value for this profile. Reset gives control back to the mod. Use the mod's menu for other settings.");
     }
@@ -1826,7 +1874,9 @@ fn edit_config(
         }
     }
     let filter = search.trim().to_lowercase();
-    ui.separator();
+    if item.fields[0].control.is_some() || item.fields.len() > 12 {
+        ui.separator();
+    }
     ui.add_enabled_ui(can_edit, |ui| {
         if let Some(state) = state {
             let width = (ui.available_width() * 0.40).min(if item.fields.len() > 12 { 260.0 } else { 190.0 });
@@ -1872,9 +1922,10 @@ fn edit_config(
 enum SidebarIcon {
     Wardrobe,
     Terminal,
+    Sound,
     Account(Option<egui::TextureId>, bool),
     Help,
-    Installed,
+    Installed(bool),
     Globe,
     Gear,
     Sliders,
@@ -1940,7 +1991,7 @@ fn sidebar_item(
     };
     let center = item.rect.left_center() + Vec2::new(15.0, 0.0);
     let stroke = Stroke::new(1.25_f32, color);
-    let alert = matches!(icon, SidebarIcon::Account(_,true));
+    let alert = matches!(icon, SidebarIcon::Account(_,true) | SidebarIcon::Installed(true));
     match icon {
         SidebarIcon::Wardrobe => paint_shirt(painter, center, stroke),
         SidebarIcon::Terminal => {
@@ -1957,7 +2008,12 @@ fn sidebar_item(
                 [(-6.,6.),(-5.6,3.4),(-3.,1.5),(3.,1.5),(5.6,3.4),(6.,6.)]
                     .map(|(x,y)| center + Vec2::new(x,y)).to_vec(), stroke));
         }
-        SidebarIcon::Installed => {
+        SidebarIcon::Sound => {
+            for (x, height) in [(-6.,2.), (-3.,4.), (0.,6.5), (3.,3.), (6.,5.)] {
+                painter.vline(center.x+x, center.y-height..=center.y+height, stroke);
+            }
+        }
+        SidebarIcon::Installed(_) => {
             let bounds = egui::Rect::from_center_size(center, Vec2::splat(13.0));
             painter.rect_stroke(bounds, 2, stroke, egui::StrokeKind::Inside);
             painter.line_segment(
@@ -2159,10 +2215,10 @@ fn resize_window(ctx: &Context) {
 fn profile_modal(ctx: &Context, id: &'static str) -> egui::Modal {
     egui::Modal::new(egui::Id::new(id)).frame(
         Frame::new()
-            .fill(palette(ctx.style().visuals.dark_mode).panel)
+            .fill(palette(ctx).panel)
             .stroke(Stroke::new(
                 1.0_f32,
-                palette(ctx.style().visuals.dark_mode).line,
+                palette(ctx).line,
             ))
             .corner_radius(6)
             .inner_margin(Margin::same(22)),
@@ -2246,6 +2302,7 @@ impl eframe::App for App {
             }
         }
         if self.checked.elapsed() >= Duration::from_secs(1) {
+            self.expire_mod_previews();
             self.status = deadlock::processes().ok();
             self.checked = Instant::now();
         }
@@ -2258,16 +2315,18 @@ impl eframe::App for App {
         self.online.set_hide_nsfw(self.library.hide_nsfw);
         self.mouse_navigation(ctx);
         self.footer(ctx, busy);
+        self.updates.check(&self.root, &self.library.profile().mods, ctx);
         self.sidebar(ctx, busy, running);
         self.account_view(ctx, busy);
         let busy = self.work.is_some();
         if self.page != Page::OnlineMods { self.online.leave(); }
         if self.page != Page::Wardrobe { self.wardrobe.leave(); }
+        if self.page != Page::SoundEditor { self.sound.stop(); }
 
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(palette(ctx.style().visuals.dark_mode).base)
+                    .fill(palette(ctx).base)
                     .inner_margin(Margin::same(22)),
             )
             .show(ctx, |ui| {
@@ -2281,6 +2340,7 @@ impl eframe::App for App {
                     },
                     Page::Settings => self.settings_view(ui, busy),
                     Page::Autoexec => self.autoexec_view(ui,busy),
+                    Page::SoundEditor => self.sound_view(ui,busy),
                     Page::Help => self.help_view(ui, busy),
                     Page::ConfigEditor => self.config_view(ui, !busy && !running),
                 }
@@ -2292,6 +2352,9 @@ impl eframe::App for App {
         self.profile_picker(ctx);
         self.profile_dialog(ctx);
         self.share_profile_dialog(ctx);
+        if let Some(next) = self.online.folders.dialog(ctx, &self.library, self.work.is_some()) {
+            self.select_profile(next);
+        }
         self.migration_dialog(ctx);
         if let Some(index) = self.confirm_remove
             && let Some(item) = self.library.profile().mods.get(index)
@@ -2321,15 +2384,16 @@ impl eframe::App for App {
                             .clicked();
                         let uninstall = ui
                             .scope(|ui| {
+                                let fill = colors(ui).primary;
                                 let widgets = &mut ui.visuals_mut().widgets;
-                                widgets.inactive.weak_bg_fill = GOLD;
-                                widgets.hovered.weak_bg_fill = Color32::from_rgb(250, 208, 148);
-                                widgets.active.weak_bg_fill = Color32::from_rgb(209, 160, 93);
+                                widgets.inactive.weak_bg_fill = fill;
+                                widgets.hovered.weak_bg_fill = fill.lerp_to_gamma(Color32::WHITE, 0.24);
+                                widgets.active.weak_bg_fill = fill.lerp_to_gamma(SIDE, 0.14);
                                 ui.add_enabled(
                                     !busy,
                                     Button::new(RichText::new("Uninstall").strong().color(SIDE))
                                         .min_size(size)
-                                        .stroke(Stroke::new(1.0_f32, GOLD))
+                                        .stroke(Stroke::new(1.0_f32, fill))
                                         .corner_radius(4),
                                 )
                                 .clicked()
@@ -2356,5 +2420,7 @@ impl eframe::App for App {
                 self.confirm_remove = None;
             }
         }
+        window::zoom_preview(ctx);
+        self.poll_app_update(ctx);
     }
 }

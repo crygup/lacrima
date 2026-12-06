@@ -36,6 +36,21 @@ pub fn excluded(r: &Rules, m: &Listing) -> bool {
                 .as_deref()
                 .is_some_and(|a| r.authors.contains_key(&author_key(o.site, a))))
 }
+const MENU_WIDTH: f32 = 166.0;
+
+pub fn menu_style(ui: &mut egui::Ui, busy: bool) {
+    if busy {
+        ui.disable();
+    }
+    ui.set_width(MENU_WIDTH);
+    ui.spacing_mut().item_spacing.y = 3.0;
+    ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
+}
+
+pub fn row(label: &'static str) -> egui::Button<'static> {
+    egui::Button::selectable(false, label).min_size(egui::vec2(MENU_WIDTH, 30.0))
+}
+
 pub fn menu(
     ui: &mut egui::Ui,
     m: &Listing,
@@ -44,26 +59,36 @@ pub fn menu(
     busy: bool,
     action: &mut Option<CatalogAction>,
 ) {
-    if busy {
-        ui.disable();
-    }
+    menu_style(ui, busy);
     let o = &m.origin;
     let marked = bookmarks.iter().any(|b| b.origin.matches(o));
     if ui
-        .button(if marked {
+        .add(row(if marked {
             "Remove bookmark"
         } else {
             "Bookmark"
-        })
+        }))
         .clicked()
     {
         *action = Some(CatalogAction::Bookmark(m.clone()));
         ui.close();
     }
+    if ui
+        .add(row(if marked {
+            "Move to folder"
+        } else {
+            "Bookmark in folder"
+        }))
+        .clicked()
+    {
+        *action = Some(CatalogAction::ChooseFolder(m.clone()));
+        ui.close();
+    }
+    ui.separator();
     let key = mod_key(o.site, &o.id, o.gamebanana);
     let hidden = r.hidden.contains_key(&key);
     if ui
-        .button(if hidden { "Unhide mod" } else { "Hide mod" })
+        .add(row(if hidden { "Unhide mod" } else { "Hide mod" }))
         .on_hover_text("Changes visibility in Online Mods.")
         .clicked()
     {
@@ -82,11 +107,11 @@ pub fn menu(
         let key = author_key(o.site, a);
         let blocked = r.authors.contains_key(&key);
         if ui
-            .button(if blocked {
+            .add(row(if blocked {
                 "Unblock author"
             } else {
                 "Block author"
-            })
+            }))
             .on_hover_text(format!("{a} on {}", o.site.label()))
             .clicked()
         {
@@ -98,7 +123,7 @@ pub fn menu(
             ui.close();
         }
     } else {
-        ui.add_enabled(false, egui::Button::new("Block author"))
+        ui.add_enabled(false, row("Block author"))
             .on_disabled_hover_text("The source has not supplied an author.");
     }
 }

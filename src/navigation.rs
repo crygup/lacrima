@@ -3,7 +3,38 @@ use crate::{
     online_view::Tab as Online,
     wardrobe::{Kind, Tab},
 };
-use eframe::egui::{Context, PointerButton, Popup};
+use eframe::egui::{self, Context, PointerButton, Popup};
+
+pub(crate) fn back_link(ui: &mut egui::Ui, text: &str) -> bool {
+    use egui::{FontId, Sense, vec2};
+    let label = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (ui.available_width() - 44.).max(24.),
+        FontId::proportional(14.),
+    );
+    let (rect, r) = ui.allocate_exact_size(vec2(label.size().x + 44., 32.), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    let p = crate::colors(ui);
+    let hot = r.hovered() || r.has_focus();
+    let ink = if hot { p.text } else { p.muted };
+    let pen = egui::Stroke::new(1.5_f32, ink);
+    let tip = rect.left_center() + vec2(10., 0.);
+    if hot {
+        ui.painter().rect_filled(rect, 5, p.hover);
+    }
+    for v in [vec2(5., -5.), vec2(5., 5.), vec2(14., 0.)] {
+        ui.painter().line_segment([tip, tip + v], pen);
+    }
+    let r = if label.elided {
+        r.on_hover_text(text)
+    } else {
+        r
+    };
+    ui.painter()
+        .galley(tip + vec2(24., -label.size().y * 0.5), label, ink);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
@@ -98,6 +129,10 @@ impl App {
             || ctx.memory(|m| m.top_modal_layer().is_some())
             || Popup::is_any_open(ctx)
         {
+            return;
+        }
+        if self.page == Page::SoundEditor && self.sound.navigate(step) {
+            ctx.request_repaint();
             return;
         }
         let mut next = h.cursor;
