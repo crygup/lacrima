@@ -1,0 +1,86 @@
+[
+  {
+    "id": "dmm_clean",
+    "name": "DMM Clean",
+    "credit": "DMM Clean by Deadlock Mod Manager",
+    "source": "https://docs.deadlockmods.app/using-mod-manager/customization#performance-configs",
+    "description": "Simplifies hero detail, shading and shadows. Keeps spotlight and decal resolution.",
+    "settings": {
+      "r_hair_shadowtile": "false",
+      "lb_dynamic_shadow_penumbra": "false",
+      "lb_csm_draw_translucent": "false",
+      "lb_csm_draw_alpha_tested": "false",
+      "citadel_player_model_force_highest_lod": "false",
+      "r_smooth_morph_normals": "false",
+      "r_citadel_disable_particle_lights": "true"
+    }
+  },
+  {
+    "id": "optimizationlock",
+    "name": "OptimizationLock",
+    "credit": "Sqooky's OptimizationLock and Eskay's config",
+    "source": "https://github.com/Sqooky/OptimizationLock",
+    "description": "Reduces decal and shadow detail and simplifies shading. Keeps your hero's model detail.",
+    "settings": {
+      "r_character_decal_resolution": "256",
+      "lb_barnlight_shadowmap_scale": "0.5",
+      "r_hair_shadowtile": "false",
+      "lb_dynamic_shadow_penumbra": "false",
+      "lb_csm_draw_translucent": "false",
+      "lb_csm_draw_alpha_tested": "false",
+      "r_smooth_morph_normals": "false",
+      "r_citadel_disable_particle_lights": "true"
+    }
+  },
+  {
+    "id": "max_fps",
+    "name": "Max FPS",
+    "credit": "Sqooky's Max FPS and Kaizuchaneru's Minimum Spec",
+    "source": "https://github.com/Sqooky/OptimizationLock",
+    "description": "Uses the OptimizationLock changes and lets the game lower detail on your hero.",
+    "settings": {
+      "r_character_decal_resolution": "256",
+      "lb_barnlight_shadowmap_scale": "0.5",
+      "r_hair_shadowtile": "false",
+      "lb_dynamic_shadow_penumbra": "false",
+      "lb_csm_draw_translucent": "false",
+      "lb_csm_draw_alpha_tested": "false",
+      "citadel_player_model_force_highest_lod": "false",
+      "r_smooth_morph_normals": "false",
+      "r_citadel_disable_particle_lights": "true"
+    }
+  },
+  {
+    "id": "optilock_fps",
+    "name": "OptiLock FPS",
+    "credit": "OptiLock FPS by dacooderr",
+    "source": "https://github.com/dacooderr/OptiLock",
+    "description": "Reduces decal and shadow detail. Keeps soft shadow edges and your hero's model detail.",
+    "settings": {
+      "r_character_decal_resolution": "256",
+      "lb_barnlight_shadowmap_scale": "0.5",
+      "r_hair_shadowtile": "false",
+      "lb_csm_draw_translucent": "false",
+      "lb_csm_draw_alpha_tested": "false",
+      "r_smooth_morph_normals": "false",
+      "r_citadel_disable_particle_lights": "true"
+    }
+  },
+  {
+    "id": "optilock_potato",
+    "name": "OptiLock Potato",
+    "credit": "OptiLock Potato and Ultra Potato by dacooderr",
+    "source": "https://github.com/dacooderr/OptiLock",
+    "description": "Uses the OptiLock FPS changes and lets the game lower detail on your hero.",
+    "settings": {
+      "r_character_decal_resolution": "256",
+      "lb_barnlight_shadowmap_scale": "0.5",
+      "r_hair_shadowtile": "false",
+      "lb_csm_draw_translucent": "false",
+      "lb_csm_draw_alpha_tested": "false",
+      "citadel_player_model_force_highest_lod": "false",
+      "r_smooth_morph_normals": "false",
+      "r_citadel_disable_particle_lights": "true"
+    }
+  }
+]

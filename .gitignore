@@ -1,0 +1,14 @@
+target/
+__pycache__/
+.env
+.env.*
+test/
+tests/
+fixtures/
+test.*
+tests.*
+test_*
+*_test.*
+*_tests.*
+*.test.*
+*.spec.*

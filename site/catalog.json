@@ -1,0 +1,44 @@
+[
+  {
+    "id": "config_editor",
+    "name": "crygup's config editor",
+    "category": "Settings",
+    "description": "Change mod settings from the Mods in game."
+  },
+  {
+    "id": "discord_status",
+    "name": "crygup's discord status",
+    "category": "Social",
+    "description": "Show your game activity on Discord with invite support."
+  },
+  {
+    "id": "vindicta_crosshair",
+    "name": "crygup's vindicta crosshair",
+    "category": "Crosshair",
+    "description": "Choose your crosshair and charge display for Vindicta's ult."
+  },
+  {
+    "id": "player_favorites",
+    "name": "crygup's player favorites",
+    "category": "Social",
+    "description": "Group your friends in the player list."
+  },
+  {
+    "id": "lane_preference",
+    "name": "crygup's lane preference",
+    "category": "Matchmaking",
+    "description": "Keep your lane preference when you restart Deadlock."
+  },
+  {
+    "id": "build_tools",
+    "name": "crygup's build tools",
+    "category": "Builds",
+    "description": "Hide builds and filter out builds by specific authors."
+  },
+  {
+    "id": "midboss",
+    "name": "crygup's midboss",
+    "category": "HUD",
+    "description": "Change ROAR to RAWR on the Midboss health bar."
+  }
+]

@@ -1,0 +1,20 @@
+[Unit]
+Description=lacrima Steam accounts
+After=network.target
+
+[Service]
+ExecStart=/usr/local/libexec/deadlock-accounts
+StateDirectory=deadlock-accounts
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/deadlock-accounts
+DynamicUser=yes
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=on-failure
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

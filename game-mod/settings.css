@@ -1,0 +1,94 @@
+#CrygupModsPage
+{
+    width: fill-parent-flow(1.0);
+    height: 100%;
+    visibility: collapse;
+    flow-children: down;
+    padding: 44px 48px 64px 24px;
+}
+
+.CrygupModsOpen #SettingsBody, .CrygupModsOpen #SettingsBodyMarginOverlay { visibility: collapse; }
+.CrygupModsOpen #SettingsNavigationButtonsContainer .SettingsSectionSubNavigationContainer { visibility: collapse; }
+.CrygupModsOpen #CrygupModsPage { visibility: visible; }
+
+#CrygupModsTitle
+{
+    font-family: oracle;
+    font-size: 46px;
+    font-weight: bold;
+    color: #86efac;
+    margin-bottom: 18px;
+}
+
+.CrygupModsCard
+{
+    width: 100%;
+    max-width: 1000px;
+    flow-children: down;
+    padding: 5px 14px;
+    margin-bottom: 6px;
+    background-color: #e8d9b91f;
+}
+
+.CrygupModsRow
+{
+    width: 100%;
+    height: 36px;
+    flow-children: right;
+}
+
+.CrygupModsLabel
+{
+    width: fill-parent-flow(1.0);
+    vertical-align: center;
+    font-size: 18px;
+    font-weight: bold;
+    color: #eee1c8;
+}
+
+.CrygupModsGear, .CrygupModsChoice
+{
+    vertical-align: center;
+    height: 30px;
+    background-color: #ebd8b52b;
+    border-radius: 4px;
+}
+
+.CrygupModsGear:hover, .CrygupModsChoice:hover { background-color: #ebd8b55b; }
+.CrygupModsGear { width: 34px; }
+.CrygupModsGearIcon
+{
+    width: 22px;
+    height: 22px;
+    horizontal-align: center;
+    vertical-align: center;
+}
+
+#CrygupModsList { width: 100%; flow-children: down; }
+.CrygupModsGearIcon
+{
+    transform: rotateZ(0deg);
+    transition-property: transform;
+    transition-duration: 0.2s;
+    transition-timing-function: ease-in-out;
+}
+.CrygupModsExpanded .CrygupModsGearIcon { transform: rotateZ(90deg); }
+.CrygupModsOptions
+{
+    width: 100%;
+    height: 0px;
+    opacity: 0;
+    overflow: clip;
+    flow-children: down;
+    transition-property: height, opacity;
+    transition-duration: 0.2s;
+}
+.CrygupModsExpanded .CrygupModsOptions { height: fit-children; opacity: 1; }
+.CrygupModsChoice { width: 190px; }
+.CrygupModsChoice Label
+{
+    horizontal-align: center;
+    vertical-align: center;
+    font-size: 17px;
+    color: #eee1c8;
+}

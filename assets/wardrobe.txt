@@ -1,0 +1,56 @@
+hero|Abrams|atlas,abrams,bull
+hero|Apollo|fencer,apollo
+hero|Baba|baba
+hero|Bebop|bebop
+hero|Billy|punkgoat,billy
+hero|Calico|nano,calico
+hero|Celeste|unicorn,celeste
+hero|Deadman Danny|deadpack,deadman danny
+hero|Drifter|drifter
+hero|Dynamo|dynamo,sumo
+hero|Graves|necro,graves
+hero|Grey Talon|orion,archer,grey talon
+hero|Haze|haze
+hero|Holliday|astro,holliday
+hero|Infernus|inferno,infernus
+hero|Ivy|tengu,ivy
+hero|Kelvin|kelvin
+hero|Lady Geist|ghost,geist,spectre,lady geist
+hero|Lash|lash
+hero|McGinnis|forge,mcginnis,engineer
+hero|Mina|vampirebat,mina
+hero|Mirage|mirage
+hero|Mo & Krill|krill,digger,mo & krill
+hero|Nurse Harrow|nurse,nurse harrow
+hero|Paige|bookworm,paige
+hero|Paradox|chrono,paradox
+hero|Pocket|synth,pocket
+hero|Rat King|ratking,rat king
+hero|Rem|familiar,rem
+hero|Seven|gigawatt,gigawatt_prisoner,seven
+hero|Shiv|shiv
+hero|Silver|werewolf,silver
+hero|Sinclair|magician,sinclair
+hero|Solomon|chessmaster,solomon
+hero|The Doorman|doorman,the doorman
+hero|Venator|priest,venator
+hero|Victor|frank,victor
+hero|Vindicta|hornet,vindicta
+hero|Violet|artist,violet
+hero|Viscous|viscous
+hero|Vyper|viper,kali,vyper
+hero|Warden|warden
+hero|Wraith|wraith
+hero|Yamato|yamato
+world|Soul Urn|urn,soul_jar,golden_idol
+world|Soul Bags|soul_bag,soul_bags,soulbag,soulbags,soul_container,unsecured,soul_sack
+world|Midboss|midboss,mid_boss,super_neutral
+world|Rejuvenator|rejuv,rejuvenator
+world|Guardians|guardian,guardians,boss_tier_01,boss_tier1,tier_1_boss
+world|Walkers|walker,walkers,boss_tier_02,boss_tier2,tier_2_boss
+world|Patrons|patron,patrons,archmother,hiddenking,hidden_king,arch_mother,base_core,boss_tier_03
+world|Troopers|trooper,troopers,lane_creep,lane_creeps
+world|Sinner's Sacrifice|sinners_sacrifice,sinner_s_sacrifice,neutral_vault
+world|Neutral Camps|neutrals,neutral_bot,neutral_mushroom,neutral_drain,neutral_barrel,neutral_library,neutral_theatre,neutral_lantern,neutral_underhand
+world|Icon Packs|icon_pack,icons_pack,portrait_pack,hero_icons,item_icons,ability_icons,minimap_icons,iconpack
+world|Cursors|cursor,cursors

@@ -1,0 +1,671 @@
+use crate::{App, NameAction, ProfileName, ShareDialog, colors, deadlock, profile};
+use eframe::egui::{self, Align, Button, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2};
+
+const ACTION_WIDTH: f32 = 276.0;
+const ROW_HEIGHT: f32 = 60.0;
+
+impl App {
+    pub(super) fn help_view(&mut self, ui: &mut Ui, busy: bool) {
+        use crate::Page;
+        ui.add_space(12.0);
+        egui::ScrollArea::vertical().id_salt("help").show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(940.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            section(ui, "Getting started");
+            if actions(ui, "Find a mod", "Browse mods for the current profile.",
+                &[("Online Mods", true)]).is_some() {
+                self.page = Page::OnlineMods;
+            }
+            if actions(ui, "Import from another manager", "Preview profiles and mods before you copy them.",
+                &[("Choose source", !busy)]).is_some() {
+                self.migration = Some(Default::default());
+            }
+            section(ui, "Troubleshooting");
+            if actions(ui, "Check installed mods", "Review file conflicts, missing mods and updates.",
+                &[("Review mods", true)]).is_some() {
+                self.page = Page::InstalledMods;
+                self.review.open();
+            }
+            if actions(ui, "Deadlock installation", "Detect the game or choose its folder.",
+                &[("Settings", true)]).is_some() {
+                self.page = Page::Settings;
+            }
+            section(ui, "FAQ");
+            for (question, answer) in [
+                ("Why is my mod missing in game?", "Select the profile that contains the mod. Enable it in Installed Mods, then restart the game with Start modded."),
+                ("What does Possible conflict mean?", "Two enabled mods replace the same file. In Installed Mods, click Reorder mods and move the mod you want to use above the other. Save and restart the game. If problems persist, open Review mods and disable one of them."),
+                ("What does Repair change?", "Repair applies compatible game changes to a local copy of the mod. Undo Repair selects the original. Both changes take effect on the next modded launch. If a new patch or a conflict makes the repair inactive, the manager uses the original. You can disable the mod until the author updates it."),
+                ("How do I fix an Error?", "Open Review mods. Restore the missing file or install and enable the required mod. If you cannot do that, disable the affected mod."),
+                ("How can I test changes safely?", "In Settings, duplicate your profile. Select the copy before you change which mods are enabled."),
+            ] {
+                ui.collapsing(RichText::new(question).size(15.0), |ui| {
+                    ui.add(egui::Label::new(answer).wrap());
+                });
+            }
+            ui.add_space(14.0);
+            section(ui, "Support");
+            if actions(ui, "Discord server", "Ask for help or report a bug.",
+                &[("Join Discord", true)]).is_some() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://discord.gg/rM9u4MRFBE"));
+            }
+            if actions(ui, "Support crygup", "Open Ko-fi in your browser.",
+                &[("Support on Ko-fi", true)]).is_some() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://ko-fi.com/crygup"));
+            }
+        });
+    }
+
+    fn theme_view(&mut self, ui: &mut Ui) {
+        use egui::ThemePreference::{Dark, Light, System};
+        let mut row = action_group(ui, "Theme", "System Default follows Windows.", 134.0);
+        row.spacing_mut().interact_size.y = 32.0;
+        let mut theme = self.library.theme;
+        let label = |value| match value {
+            System => "System Default",
+            Dark => "Dark",
+            Light => "Light",
+        };
+        egui::ComboBox::from_id_salt("theme")
+            .width(134.0)
+            .selected_text(label(theme))
+            .show_ui(&mut row, |ui| {
+                for value in [System, Dark, Light] {
+                    ui.selectable_value(&mut theme, value, label(value));
+                }
+            });
+        if theme != self.library.theme {
+            let mut next = self.library.clone();
+            next.theme = theme;
+            self.select_profile(next);
+            ui.ctx().set_theme(self.library.theme);
+        }
+    }
+
+    fn performance_view(&mut self, ui: &mut Ui) {
+        use crate::performance::{PARTICLE_LIGHTS, Preset};
+        self.presets.update();
+        let profile = self.library.profile();
+        let preset = &profile.graphics.preset;
+        let open_id = ui.id().with("graphics details");
+        let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+        let detail = format!("Next modded launch · {}", profile.name);
+        let mut row = action_group(ui, "Performance preset", &detail, ACTION_WIDTH);
+        row.spacing_mut().interact_size.y = 32.0;
+        let mut choice = None;
+        let picker = egui::ComboBox::from_id_salt("graphics preset")
+            .width(134.0)
+            .truncate()
+            .height((ui.ctx().content_rect().height() * 0.6).min(370.0))
+            .selected_text(preset.label())
+            .show_ui(&mut row, |ui| {
+                ui.set_min_width(202.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for item in [Preset::Off, Preset::Balanced, Preset::Performance] {
+                    if ui.selectable_label(*preset == item, item.label()).clicked() {
+                        choice = Some(item);
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new("Community presets").color(colors(ui).accent));
+                if self.presets.offline {
+                    ui.label("Offline · Using saved presets");
+                }
+                for entry in &self.presets.entries {
+                    let current = matches!(preset, Preset::Community(p) if p.id == entry.id);
+                    let updated = matches!(preset, Preset::Community(p) if current && p != entry);
+                    let label = if updated && self.presets.fetched {
+                        format!("{} (updated)", entry.name)
+                    } else {
+                        entry.name.clone()
+                    };
+                    ui.push_id(&entry.id, |ui| {
+                        if ui
+                            .selectable_label(current, label)
+                            .on_hover_text(format!(
+                                "Adapted from {}.\n{}",
+                                entry.credit, entry.description
+                            ))
+                            .clicked()
+                        {
+                            choice = Some(Preset::Community(entry.clone()));
+                        }
+                    });
+                }
+            });
+        if picker.response.clicked() {
+            self.presets.refresh(ui.ctx());
+        }
+        if let Some(selected) = choice
+            && &selected != preset
+        {
+            if matches!(selected, Preset::Community(_)) {
+                open = true;
+                ui.data_mut(|d| d.insert_temp(open_id, true));
+            }
+            let mut next = self.library.clone();
+            next.profiles[next.active].graphics.choose(selected);
+            self.select_profile(next);
+        }
+        let button = if open { "Hide changes" } else { "Show changes" };
+        if row
+            .add(
+                Button::new(button)
+                    .min_size(Vec2::new(134.0, 32.0))
+                    .corner_radius(6),
+            )
+            .clicked()
+        {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(open_id, open));
+        }
+        if !open {
+            return;
+        }
+        let graphics = &self.library.profile().graphics;
+        let mut toggled = None;
+        ui.indent("graphics changes", |ui| {
+            if let Preset::Community(entry) = &graphics.preset {
+                if !entry.valid() {
+                    ui.label("Invalid preset. Choose Off or another preset.");
+                    return;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Adapted from {}", entry.credit));
+                    ui.hyperlink_to("Source", &entry.source);
+                });
+                ui.label(&entry.description);
+                ui.add_space(6.0);
+            }
+            let help = if graphics.preset == Preset::Off {
+                "No graphics changes. Choose a preset to see the settings."
+            } else {
+                "Turn off a switch to keep your game setting. Deadlock may ignore some of these values."
+            };
+            ui.label(RichText::new(help).color(colors(ui).muted));
+            for (key, label, value) in graphics.preset.changes() {
+                let enabled = graphics.enabled(key);
+                let amount = match value {
+                    _ if !enabled => "Game setting",
+                    "512" => "512 px",
+                    "256" => "256 px",
+                    "0.75" => "75%",
+                    "0.5" => "50%",
+                    "false" | "true" => "Apply change",
+                    _ => value,
+                };
+                let detail = format!("{amount} · {key}");
+                if key == PARTICLE_LIGHTS {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Optional · Some ability effects may look dimmer.").color(colors(ui).muted));
+                }
+                if switch(ui, label, &detail, enabled) { toggled = Some(key); }
+            }
+        });
+        if let Some(key) = toggled {
+            let mut next = self.library.clone();
+            next.profiles[next.active].graphics.toggle(key);
+            self.select_profile(next);
+        }
+    }
+
+    pub(super) fn autoexec_view(&mut self, ui: &mut Ui, busy: bool) {
+        let current = self.library.active;
+        let profile = self.library.profile();
+        let name = profile.name.clone();
+        let id = egui::Id::new(("autoexec draft", &name));
+        let saved = profile.autoexec.clone();
+        let mut draft = ui
+            .data_mut(|d| d.remove_temp::<deadlock::Autoexec>(id))
+            .unwrap_or_else(|| saved.clone());
+        let copy_id = id.with("copy");
+        let mut target = ui.data_mut(|d| d.remove_temp::<usize>(copy_id));
+        if busy {
+            ui.disable();
+        }
+        ui.add_space(10.);
+        ui.scope(|ui| {
+            ui.set_max_width(520.);
+            compact_switch(ui, "Enabled", &mut draft.enabled);
+            ui.add_enabled_ui(draft.enabled, |ui| {
+                compact_switch(ui, "Enabled for vanilla launches", &mut draft.vanilla);
+            });
+        });
+        ui.separator();
+        ui.weak("One command per line. These run after autoexec.cfg. They sync with this profile and stay out of exports and share codes.");
+        let height = (ui.available_height() - 50.).max(64.);
+        egui::ScrollArea::vertical()
+            .id_salt(id.with("scroll"))
+            .max_height(height)
+            .show(ui, |ui| {
+                crate::text_field(
+                    ui,
+                    [ui.available_width(), height],
+                    egui::TextEdit::multiline(&mut draft.commands)
+                        .id(id.with("commands"))
+                        .font(egui::TextStyle::Monospace)
+                        .margin(12)
+                        .hint_text(
+                            RichText::new("fps_max 144")
+                                .color(colors(ui).muted.gamma_multiply(0.55)),
+                        )
+                        .char_limit(16_384),
+                );
+            });
+        let dirty = saved != draft;
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(dirty, crate::primary("Save")).clicked() {
+                let mut next = self.library.clone();
+                next.profiles[current].autoexec = draft.clone();
+                self.select_profile(next);
+            }
+            if ui
+                .add_enabled(dirty, egui::Button::new("Discard changes"))
+                .clicked()
+            {
+                draft = saved.clone();
+            }
+            if ui
+                .add_enabled(
+                    !dirty && self.library.profiles.len() > 1,
+                    egui::Button::new("Copy to another profile"),
+                )
+                .on_disabled_hover_text(if dirty {
+                    "Save your changes first."
+                } else {
+                    "Create a second profile first."
+                })
+                .clicked()
+            {
+                target = Some(usize::MAX);
+            }
+            if dirty {
+                ui.weak("Unsaved");
+            }
+        });
+        if draft != self.library.profile().autoexec {
+            ui.data_mut(|d| d.insert_temp(id, draft));
+        }
+        let Some(mut to) = target else { return };
+        let dialog = crate::profile_modal(ui.ctx(), "copy autoexec").show(ui.ctx(), |ui| {
+            crate::profile_modal_size(ui);
+            ui.heading("Copy Autoexec");
+            ui.label(format!(
+                "Copy commands and both launch switches from {name}."
+            ));
+            egui::ScrollArea::vertical()
+                .max_height((ui.ctx().content_rect().height() - 285.).clamp(72., 300.))
+                .show(ui, |ui| {
+                    for (i, p) in self
+                        .library
+                        .profiles
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != current)
+                    {
+                        ui.selectable_value(
+                            &mut to,
+                            i,
+                            format!("{}  ·  {}", p.name, autoexec_summary(&p.autoexec)),
+                        );
+                    }
+                });
+            let destination = self.library.profiles.get(to).filter(|_| to != current);
+            let overwrite = destination.is_some_and(|p| !p.autoexec.is_default());
+            let unsaved = destination.is_some_and(|p| {
+                ui.data(|d| {
+                    d.get_temp::<deadlock::Autoexec>(egui::Id::new(("autoexec draft", &p.name)))
+                        .is_some()
+                })
+            });
+            if unsaved {
+                ui.weak("Save or discard the edits in that profile first.");
+            } else if overwrite {
+                ui.label(format!(
+                    "This replaces the Autoexec in {}.",
+                    destination.unwrap().name
+                ));
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                ui.add_enabled(
+                    destination.is_some() && !busy && !unsaved,
+                    crate::primary(if overwrite {
+                        "Overwrite Autoexec"
+                    } else {
+                        "Copy Autoexec"
+                    }),
+                )
+                .clicked()
+            })
+            .inner
+        });
+        if dialog.inner {
+            let mut next = self.library.clone();
+            next.profiles[to].autoexec = saved;
+            self.select_profile(next);
+            if self.notice.is_none() {
+                self.notice = Some((
+                    format!("Copied Autoexec to {}.", self.library.profiles[to].name),
+                    false,
+                ));
+                self.notice_time = Some(std::time::Instant::now());
+            }
+        } else if !dialog.should_close() {
+            ui.data_mut(|d| d.insert_temp(copy_id, to));
+        }
+    }
+
+    pub(super) fn settings_view(&mut self, ui: &mut Ui, busy: bool) {
+        ui.add_space(12.0);
+        ui.spacing_mut().scroll.floating = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(940.0));
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    section(ui, "App");
+                    let path = self
+                        .library
+                        .install
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().replace('/', "\\"))
+                        .unwrap_or_else(|| "No folder selected".into());
+                    match actions(
+                        ui,
+                        "Deadlock installation",
+                        &path,
+                        &[("Choose folder", true), ("Detect from Steam", true)],
+                    ) {
+                        Some(0) => {
+                            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                self.save_install(path);
+                            }
+                        }
+                        Some(1) => {
+                            self.steam = deadlock::steam_root();
+                            match self.steam.as_deref().and_then(deadlock::detect) {
+                                Some(path) => self.save_install(path),
+                                None => self.notice = Some((
+                                    "Steam could not find Deadlock. Choose the folder manually."
+                                        .into(),
+                                    true,
+                                )),
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.theme_view(ui);
+
+                    self.performance_view(ui);
+                    ui.add_space(18.0);
+                    section(ui, "Mods");
+                    if switch(
+                        ui,
+                        "Hide NSFW mods",
+                        "Filter mature content from Online Mods.",
+                        self.library.hide_nsfw,
+                    ) {
+                        let mut next = self.library.clone();
+                        next.hide_nsfw = !next.hide_nsfw;
+                        self.select_profile(next);
+                    }
+                    if switch(
+                        ui,
+                        "Hide crygup's mods",
+                        "Hide the crygup's mods tab in Online Mods.",
+                        self.library.hide_crygup_tab,
+                    ) {
+                        let mut next = self.library.clone();
+                        next.hide_crygup_tab = !next.hide_crygup_tab;
+                        self.select_profile(next);
+                    }
+                    let current = self.library.profile();
+                    let total = current.mods.len();
+                    let count = current.mods.iter().filter(|item| item.enabled).count();
+                    let summary = format!("{count} of {total} enabled in {}", current.name);
+                    if let Some(index) = actions(
+                        ui,
+                        "Installed mods",
+                        &summary,
+                        &[("Enable all", count < total), ("Disable all", count > 0)],
+                    ) {
+                        let mut next = self.library.clone();
+                        for item in next.mods_mut() {
+                            item.enabled = index == 0;
+                        }
+                        self.select_profile(next);
+                    }
+                    if deadlock::missing_bundle(self.library.profile())
+                        && actions(
+                            ui,
+                            "Bundled mods",
+                            "Reinstall missing bundled mods.",
+                            &[("Restore", true)],
+                        )
+                        .is_some()
+                        && let Err(e) = deadlock::install_bundles(&self.root, &mut self.library)
+                    {
+                        self.notice = Some((e.to_string(), true));
+                    }
+
+                    ui.add_space(18.0);
+                    section(ui, "Profiles");
+                    let current = &self.library.profile().name;
+                    match actions(
+                        ui,
+                        "Current profile",
+                        current,
+                        &[("Change", true), ("Rename", true), ("Duplicate", true)],
+                    ) {
+                        Some(0) => {
+                            self.open_picker = true;
+                            ui.ctx().request_repaint();
+                        }
+                        Some(index) => {
+                            let (action, name) = if index == 1 {
+                                (NameAction::Rename, current.clone())
+                            } else {
+                                (
+                                    NameAction::Duplicate,
+                                    profile::unique_name(&self.library, current),
+                                )
+                            };
+                            self.profile_name = Some(ProfileName {
+                                action,
+                                index: self.library.active,
+                                name,
+                            });
+                        }
+                        None => {}
+                    }
+                    match actions(
+                        ui,
+                        "Export profile",
+                        "Codes expire after 24 hours.",
+                        &[("As code", true), ("As file", true)],
+                    ) {
+                        Some(0) => self.share_dialog = Some(ShareDialog::Export(false)),
+                        Some(1) => self.share_dialog = Some(ShareDialog::File(true)),
+                        _ => {}
+                    }
+                    match actions(
+                        ui,
+                        "Import profile",
+                        "Add a new profile.",
+                        &[("From code", true), ("From file", true)],
+                    ) {
+                        Some(0) => {
+                            self.share_dialog = Some(ShareDialog::Import(String::new(), None))
+                        }
+                        Some(1) => self.transfer_profile(ui.ctx(), None),
+                        _ => {}
+                    }
+                    if actions(
+                        ui,
+                        "Import from another manager",
+                        "Copy profiles and mods from other mod managers.",
+                        &[("Choose source", true)],
+                    )
+                    .is_some()
+                    {
+                        self.migration = Some(Default::default());
+                    }
+                });
+            });
+    }
+}
+
+fn section(ui: &mut Ui, title: &str) {
+    let p = colors(ui);
+    ui.horizontal(|ui| {
+        let heading = ui.label(RichText::new(title).size(18.0).strong().color(p.accent));
+        ui.painter().hline(
+            heading.rect.right() + 14.0..=ui.max_rect().right(),
+            heading.rect.center().y,
+            Stroke::new(1.0_f32, p.line),
+        );
+    });
+    ui.add_space(5.0);
+}
+
+fn labels(ui: &Ui, rect: Rect, title: &str, detail: &str) {
+    let p = colors(ui);
+    for (text, y, size, color) in [(title, -10.0, 15.0, p.text), (detail, 11.0, 13.0, p.muted)] {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.into(),
+            FontId::proportional(size),
+            color,
+        );
+        job.wrap.max_width = rect.width();
+        job.wrap.max_rows = 1;
+        let galley = ui.painter().layout_job(job);
+        let pos = egui::pos2(rect.left(), rect.center().y + y - galley.size().y * 0.5);
+        if galley.elided {
+            ui.interact(
+                Rect::from_min_size(pos, galley.size()),
+                ui.id().with((title, text)),
+                Sense::hover(),
+            )
+            .on_hover_text(text);
+        }
+        ui.painter().galley(pos, galley, color);
+    }
+}
+
+fn action_group(ui: &mut Ui, title: &str, detail: &str, controls: f32) -> Ui {
+    let width = ui.available_width();
+    let stacked = width < controls + 190.0 || (title == "Deadlock installation" && width < 660.0);
+    let (_, row) = ui.allocate_space(Vec2::new(width, if stacked { 96.0 } else { ROW_HEIGHT }));
+    let mut text = row;
+    let (left, top) = if stacked {
+        text.set_height(50.0);
+        (row.left(), row.top() + 52.0)
+    } else {
+        text.set_right(row.right() - controls - 18.0);
+        (row.right() - controls, row.center().y - 16.0)
+    };
+    labels(ui, text, title, detail);
+    let rect = Rect::from_min_size(egui::pos2(left, top), Vec2::new(controls, 32.0));
+    let mut group = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(title)
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    group.spacing_mut().item_spacing.x = 8.0;
+    group
+}
+
+fn actions(ui: &mut Ui, title: &str, detail: &str, buttons: &[(&str, bool)]) -> Option<usize> {
+    let controls = if buttons.len() == 1 {
+        134.0
+    } else {
+        ACTION_WIDTH
+    };
+    let mut group = action_group(ui, title, detail, controls);
+    let size = Vec2::new((controls + 8.0) / buttons.len() as f32 - 8.0, 32.0);
+    let mut clicked = None;
+    for (index, &(name, enabled)) in buttons.iter().enumerate() {
+        let response =
+            group.add_enabled(enabled, Button::new(name).min_size(size).corner_radius(6));
+        if response.clicked() {
+            clicked = Some(index);
+        }
+    }
+    clicked
+}
+
+fn autoexec_summary(config: &deadlock::Autoexec) -> String {
+    let state = if config.enabled { "On" } else { "Off" };
+    match config.command_count() {
+        0 => state.into(),
+        1 => format!("{state} • 1 command"),
+        n => format!("{state} • {n} commands"),
+    }
+}
+
+fn compact_switch(ui: &mut Ui, title: &str, on: &mut bool) {
+    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), 28.0));
+    ui.painter().text(
+        row.left_center(),
+        egui::Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(15.0),
+        colors(ui).text,
+    );
+    if toggle(ui, row, title, *on, Vec2::new(44.0, 24.0)).clicked() {
+        *on = !*on;
+    }
+}
+
+fn switch(ui: &mut Ui, title: &str, detail: &str, on: bool) -> bool {
+    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
+    let mut text = row;
+    text.set_right(row.right() - 60.0);
+    labels(ui, text, title, detail);
+    toggle(ui, row, title, on, Vec2::new(44.0, 24.0)).clicked()
+}
+
+pub(super) fn mod_switch(ui: &mut Ui, name: &str, on: bool) -> bool {
+    let (_, row) = ui.allocate_space(Vec2::new(44.0, 28.0));
+    toggle(ui, row, name, on, Vec2::new(36.0, 20.0))
+        .on_hover_text(if on { "Disable mod" } else { "Enable mod" })
+        .clicked()
+}
+
+pub(super) fn toggle(ui: &Ui, row: Rect, title: &str, on: bool, size: Vec2) -> egui::Response {
+    let id = ui.id().with(("switch", title));
+    let response = ui
+        .interact(row, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, response.enabled(), on, title)
+    });
+    let p = colors(ui);
+    let track = Rect::from_center_size(row.right_center() - Vec2::new(22.0, 0.0), size);
+    let highlighted = response.hovered() || response.has_focus();
+    let fill = if on {
+        if highlighted {
+            p.accent.lerp_to_gamma(p.text, 0.45)
+        } else {
+            p.accent
+        }
+    } else {
+        p.base
+            .lerp_to_gamma(p.muted, if highlighted { 0.78 } else { 0.60 })
+    };
+    let radius = size.y / 2.0;
+    ui.painter().rect_filled(track, radius, fill);
+    let t = ui.ctx().animate_bool_with_time(id, on, 0.12);
+    let thumb = egui::pos2(
+        track.left() + radius + (size.x - size.y) * t,
+        track.center().y,
+    );
+    ui.painter()
+        .circle_filled(thumb, radius * 2.0 / 3.0, if on { p.base } else { p.text });
+    response
+}
