@@ -18,8 +18,11 @@ use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 const FEED: &str = "https://lacrima.crygup.com/downloads/latest.json";
 const EXE: &str = "https://lacrima.crygup.com/downloads/windows";
 const GITHUB: &str = "https://api.github.com/repos/crygup/lacrima/releases/latest";
-// The first public EXE has no updater. Ignore it even if it gets uploaded again.
-const ORIGINAL: &str = "sha256:f6c57a2f72393044e9b572f4e8ff0112a437ca0db9a29dd3fa74bacbc2a11bf0";
+// Reused release tags cannot distinguish older builds. Never reinstall these.
+const SUPERSEDED: &[&str] = &[
+    "sha256:f6c57a2f72393044e9b572f4e8ff0112a437ca0db9a29dd3fa74bacbc2a11bf0",
+    "sha256:943251fefc681d00d9581b4695fe3b734e1190a166fef1c6b669f91df9d6ed51",
+];
 
 #[derive(Clone, Deserialize, PartialEq)]
 struct Asset {
@@ -53,7 +56,9 @@ fn check() -> Result<Option<Asset>> {
     {
         return Err("Invalid lacrima release details.".into());
     }
-    if asset.digest == ORIGINAL || digest(&mut File::open(env::current_exe()?)?)? == asset.digest {
+    if SUPERSEDED.contains(&asset.digest.as_str())
+        || digest(&mut File::open(env::current_exe()?)?)? == asset.digest
+    {
         return Ok(None);
     }
     Ok(Some(asset))
@@ -122,6 +127,7 @@ impl Package {
         if &dos[..2] != b"MZ" || &pe != b"PE\0\0\x64\x86" {
             return Err("The update is not a 64-bit Windows app.".into());
         }
+        crate::install::verify_update(&self.path)?;
         drop(file);
 
         let exe = env::current_exe()?;
@@ -181,7 +187,7 @@ pub(super) struct Updater {
     job: Option<mpsc::Receiver<Result<Reply>>>,
     ready: Option<Package>,
     automatic: bool,
-    message: Option<&'static str>,
+    message: Option<crate::Notice>,
 }
 
 impl Updater {
@@ -197,8 +203,8 @@ impl Updater {
         }
     }
 
-    pub fn status(&self) -> Option<&'static str> {
-        self.message
+    pub fn show_status(&mut self, ui: &mut egui::Ui) -> bool {
+        self.message.as_mut().is_some_and(|message| message.show(ui))
     }
 
     pub fn can_check(&self) -> bool {
@@ -217,7 +223,7 @@ impl Updater {
 
     pub fn check(&mut self, ctx: &Context, manual: bool) {
         self.checked = Some(Instant::now());
-        self.message = manual.then_some("Checking for app updates…");
+        self.message = manual.then(|| crate::Notice::new("Checking for app updates…".into(), false));
         self.start(ctx, || check().map(Reply::Checked));
     }
 
@@ -226,7 +232,7 @@ impl Updater {
             return;
         };
         self.automatic = automatic;
-        self.message = Some("Downloading lacrima update…");
+        self.message = Some(crate::Notice::new("Downloading lacrima update…".into(), false));
         self.start(ctx, move || download(asset).map(Reply::Downloaded));
     }
 }
@@ -245,14 +251,15 @@ impl App {
             Settings,
             ConfigEditor,
             SoundEditor,
+            PlayerLookup,
             Autoexec,
             Help,
         ]
         .into_iter()
         .find(|p| name == p.title())
         .unwrap_or(InstalledMods);
-        self.notice = Some(("Updated lacrima.".into(), false));
-        self.notice_time = Some(Instant::now());
+        self.notice = Some(crate::Notice::new("Updated lacrima.".into(), false));
+
         if self.page == ConfigEditor {
             self.load_config_mods();
         }
@@ -355,7 +362,7 @@ impl App {
                     if self.library.auto_update_app && u.available.is_some() {
                         u.fetch(ctx, true);
                     } else if visible {
-                        self.notice = Some((
+                        self.notice = Some(crate::Notice::new(
                             if u.available.is_some() {
                                 "App update available."
                             } else {
@@ -364,11 +371,11 @@ impl App {
                             .into(),
                             false,
                         ));
-                        self.notice_time = Some(Instant::now());
+
                     }
                 }
                 Ok(Reply::Downloaded(file)) => u.ready = Some(file),
-                Err(e) if visible => self.notice = Some((e.to_string(), true)),
+                Err(e) if visible => self.notice = Some(crate::Notice::new(e.to_string(), true)),
                 Err(_) => {} // Offline startup should not interrupt regular use.
             }
             ctx.request_repaint();
@@ -379,8 +386,11 @@ impl App {
                 u.message = None;
                 return;
             }
-            self.app_update.message = self.update_wait(ctx);
+            let waiting = self.update_wait(ctx);
             let u = &mut self.app_update;
+            if waiting != u.message.as_ref().map(|notice| notice.text.as_str()) {
+                u.message = waiting.map(|text| crate::Notice::new(text.into(), false));
+            }
             if u.message.is_some() {
                 return;
             }
@@ -388,10 +398,10 @@ impl App {
                 Ok(launch) => {
                     let _ = u.restart.send(launch);
                     u.available = None;
-                    u.message = Some("Reopening lacrima…");
+                    u.message = Some(crate::Notice::new("Reopening lacrima…".into(), false));
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
-                Err(e) => self.notice = Some((e.to_string(), true)),
+                Err(e) => self.notice = Some(crate::Notice::new(e.to_string(), true)),
             }
         } else if u.can_check()
             && u.checked

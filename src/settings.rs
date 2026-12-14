@@ -1,3 +1,6 @@
+#[path = "autoexec_catalog.rs"]
+mod autoexec_catalog;
+
 use crate::{App, NameAction, ProfileName, ShareDialog, colors, deadlock, profile};
 use eframe::egui::{self, Align, Button, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
@@ -10,7 +13,7 @@ impl App {
     pub(super) fn help_view(&mut self, ui: &mut Ui, busy: bool) {
         use crate::Page;
         ui.add_space(12.0);
-        egui::ScrollArea::vertical().id_salt("help").show(ui, |ui| {
+        crate::scroll::show(egui::ScrollArea::vertical().id_salt("help"), ui, |ui| {
             ui.set_max_width(ui.available_width().min(940.0));
             ui.spacing_mut().item_spacing.y = 2.0;
             section(ui, "Getting started");
@@ -32,17 +35,7 @@ impl App {
                 &[("Settings", true)]).is_some() {
                 self.page = Page::Settings;
             }
-            section(ui, "FAQ");
-            for (question, answer) in [
-                ("Why is my mod missing in game?", "Select the profile that contains the mod. Enable it in Installed Mods, then restart the game with Start modded."),
-                ("What does Possible conflict mean?", "Two enabled mods replace the same file. In Installed Mods, click Reorder mods and move the mod you want to use above the other. Save and restart the game. If problems persist, open Review mods and disable one of them."),
-                ("What does Repair change?", "Repair applies compatible game changes to a local copy of the mod. Undo Repair selects the original. Both changes take effect on the next modded launch. If a new patch or a conflict makes the repair inactive, the manager uses the original. You can disable the mod until the author updates it."),
-                ("How do I fix an Error?", "Open Review mods. Restore the missing file or install and enable the required mod. If you cannot do that, disable the affected mod."),
-            ] {
-                ui.collapsing(RichText::new(question).size(15.0), |ui| {
-                    ui.add(egui::Label::new(answer).wrap());
-                });
-            }
+            help_faq(ui);
             ui.add_space(14.0);
             section(ui, "Support");
             if actions(ui, "Discord server", "Ask for help or report a bug.",
@@ -57,9 +50,9 @@ impl App {
     }
 
     fn theme_view(&mut self, ui: &mut Ui) {
-        let mut row = action_group(ui, "Theme", "System Default follows Windows.", BUTTON_WIDTH);
+        let mut row = action_group(ui, "Theme", "System follows Windows.", BUTTON_WIDTH);
         let mut theme = self.library.appearance();
-        egui::ComboBox::from_id_salt("theme")
+        crate::dropdown::Dropdown::from_id_salt("theme")
             .width(BUTTON_WIDTH)
             .height(320.)
             .selected_text(theme.label())
@@ -86,7 +79,7 @@ impl App {
         let detail = format!("Next modded launch · {}", profile.name);
         let mut row = action_group(ui, "Performance preset", &detail, ACTION_WIDTH);
         let mut choice = None;
-        let picker = egui::ComboBox::from_id_salt("graphics preset")
+        let picker = crate::dropdown::Dropdown::from_id_salt("graphics preset")
             .width(BUTTON_WIDTH)
             .truncate()
             .height((ui.ctx().content_rect().height() * 0.6).min(370.0))
@@ -216,21 +209,62 @@ impl App {
         if busy {
             ui.disable();
         }
-        ui.add_space(10.);
-        ui.scope(|ui| {
-            ui.set_max_width(520.);
-            compact_switch(ui, "Enabled", &mut draft.enabled);
-            ui.add_enabled_ui(draft.enabled, |ui| {
-                compact_switch(ui, "Enabled for vanilla launches", &mut draft.vanilla);
+        let dirty = saved != draft;
+        egui::TopBottomPanel::bottom(id.with("actions"))
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 8, ..Default::default() }))
+            .show_separator_line(false)
+            .show_inside(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(dirty, crate::primary(ui, "Save")).clicked() {
+                        let mut next = self.library.clone();
+                        next.profiles[current].autoexec = draft.clone();
+                        self.select_profile(next);
+                    }
+                    if ui
+                        .add_enabled(dirty, egui::Button::new("Discard changes"))
+                        .clicked()
+                    {
+                        draft = saved.clone();
+                    }
+                    if ui
+                        .add_enabled(
+                            !dirty && self.library.profiles.len() > 1,
+                            egui::Button::new("Copy to another profile"),
+                        )
+                        .on_disabled_hover_text(if dirty {
+                            "Save your changes first."
+                        } else {
+                            "Create a second profile first."
+                        })
+                        .clicked()
+                    {
+                        target = Some(usize::MAX);
+                    }
+                    if dirty {
+                        ui.weak("Unsaved");
+                    }
+                });
             });
-        });
-        ui.separator();
-        ui.weak("One command per line. These run after autoexec.cfg. They sync with this profile and stay out of exports and share codes.");
-        let height = (ui.available_height() - 50.).max(64.);
-        egui::ScrollArea::vertical()
+        let viewport_height = ui.available_height();
+        crate::scroll::show(egui::ScrollArea::vertical()
             .id_salt(id.with("scroll"))
-            .max_height(height)
-            .show(ui, |ui| {
+            .auto_shrink([false, false])
+            , ui, |ui| {
+                let top = ui.cursor().top();
+                ui.add_space(10.);
+                ui.scope(|ui| {
+                    ui.set_max_width(ui.available_width().min(520.));
+                    compact_switch(ui, "Enabled", &mut draft.enabled);
+                    ui.add_enabled_ui(draft.enabled, |ui| {
+                        compact_switch(ui, "Enabled for vanilla launches", &mut draft.vanilla);
+                    });
+                });
+                ui.separator();
+                ui.scope(|ui| {
+                    ui.visuals_mut().indent_has_left_vline = false;
+                    autoexec_catalog::show(ui, id, &mut draft.commands);
+                });
+                let height = (viewport_height - (ui.cursor().top() - top)).max(88.);
                 crate::text_field(
                     ui,
                     [ui.available_width(), height],
@@ -238,44 +272,10 @@ impl App {
                         .id(id.with("commands"))
                         .font(egui::TextStyle::Monospace)
                         .margin(12)
-                        .hint_text(
-                            RichText::new("fps_max 144")
-                                .color(colors(ui).muted.gamma_multiply(0.55)),
-                        )
+                        .hint_text(RichText::new("fps_max 144").color(colors(ui).muted.gamma_multiply(0.55)))
                         .char_limit(16_384),
                 );
             });
-        let dirty = saved != draft;
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(dirty, crate::primary(ui, "Save")).clicked() {
-                let mut next = self.library.clone();
-                next.profiles[current].autoexec = draft.clone();
-                self.select_profile(next);
-            }
-            if ui
-                .add_enabled(dirty, egui::Button::new("Discard changes"))
-                .clicked()
-            {
-                draft = saved.clone();
-            }
-            if ui
-                .add_enabled(
-                    !dirty && self.library.profiles.len() > 1,
-                    egui::Button::new("Copy to another profile"),
-                )
-                .on_disabled_hover_text(if dirty {
-                    "Save your changes first."
-                } else {
-                    "Create a second profile first."
-                })
-                .clicked()
-            {
-                target = Some(usize::MAX);
-            }
-            if dirty {
-                ui.weak("Unsaved");
-            }
-        });
         if draft != self.library.profile().autoexec {
             ui.data_mut(|d| d.insert_temp(id, draft));
         }
@@ -286,9 +286,9 @@ impl App {
             ui.label(format!(
                 "Copy commands and both launch switches from {name}."
             ));
-            egui::ScrollArea::vertical()
+            crate::scroll::show(egui::ScrollArea::vertical()
                 .max_height((ui.ctx().content_rect().height() - 285.).clamp(72., 300.))
-                .show(ui, |ui| {
+                , ui, |ui| {
                     for (i, p) in self
                         .library
                         .profiles
@@ -341,11 +341,11 @@ impl App {
             next.profiles[to].autoexec = saved;
             self.select_profile(next);
             if self.notice.is_none() {
-                self.notice = Some((
+                self.notice = Some(crate::Notice::new(
                     format!("Copied Autoexec to {}.", self.library.profiles[to].name),
                     false,
                 ));
-                self.notice_time = Some(std::time::Instant::now());
+
             }
         } else if !dialog.should_close() {
             ui.data_mut(|d| d.insert_temp(copy_id, to));
@@ -354,183 +354,373 @@ impl App {
 
     pub(super) fn settings_view(&mut self, ui: &mut Ui, busy: bool) {
         ui.add_space(12.0);
+        let changed = crate::online_view::catalog_search(ui, ui.available_width(), &mut self.settings_query, "Search settings").changed();
+        let mut filter = SettingsFilter::new(&self.settings_query);
+        ui.add_space(10.);
         ui.spacing_mut().scroll.floating = false;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        let mut scroll = egui::ScrollArea::vertical().id_salt("settings rows").auto_shrink([false, false]);
+        if changed { scroll = scroll.vertical_scroll_offset(0.); }
+        crate::scroll::show(scroll, ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.style_mut().text_styles.insert(egui::TextStyle::Button, FontId::proportional(15.0));
-                    section(ui, "App");
-                    let path = self
-                        .library
-                        .install
-                        .as_ref()
-                        .map(|p| p.to_string_lossy().replace('/', "\\"))
-                        .unwrap_or_else(|| "No folder selected".into());
-                    match actions(
-                        ui,
-                        "Deadlock installation",
-                        &path,
-                        &[("Choose folder", true), ("Detect from Steam", true)],
-                    ) {
-                        Some(0) => {
-                            if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                                self.save_install(path);
+                    if filter.row(ui, "App", "Deadlock installation folder choose detect Steam") {
+                        let path = self
+                            .library
+                            .install
+                            .as_ref()
+                            .map(|p| p.to_string_lossy().replace('/', "\\"))
+                            .unwrap_or_else(|| "No folder selected".into());
+                        match actions(
+                            ui,
+                            "Deadlock installation",
+                            &path,
+                            &[("Choose folder", true), ("Detect from Steam", true)],
+                        ) {
+                            Some(0) => {
+                                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                    self.save_install(path);
+                                }
                             }
-                        }
-                        Some(1) => {
-                            self.steam = deadlock::steam_root();
-                            match self.steam.as_deref().and_then(deadlock::detect) {
-                                Some(path) => self.save_install(path),
-                                None => self.notice = Some((
-                                    "Steam could not find Deadlock. Choose the folder manually."
-                                        .into(),
-                                    true,
-                                )),
+                            Some(1) => {
+                                self.steam = deadlock::steam_root();
+                                match self.steam.as_deref().and_then(deadlock::detect) {
+                                    Some(path) => self.save_install(path),
+                                    None => self.notice = Some(crate::Notice::new(
+                                        "Steam could not find Deadlock. Choose the folder manually."
+                                            .into(),
+                                        true,
+                                    )),
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
-                    self.theme_view(ui);
-                    let mut row = action_group(ui, "Auto updates", "Update and reopen Lacrima.", BUTTON_WIDTH + 52.0);
-                    let (_, track) = row.allocate_space(Vec2::new(44.0, BUTTON_HEIGHT));
-                    if toggle(&row, track, "Auto updates", self.library.auto_update_app, Vec2::new(44.0, 24.0)).clicked() {
-                        let mut next = self.library.clone();
-                        next.auto_update_app = !next.auto_update_app;
-                        self.select_profile(next);
-                        if self.library.auto_update_app && self.app_update.can_check() {
+                    if filter.row(ui, "App", "Theme appearance color system default Windows dark light") {
+                        self.theme_view(ui);
+                    }
+                    if filter.row(ui, "App", "Auto updates check for updates update and reopen Lacrima") {
+                        let mut row = action_group(ui, "Auto updates", "Update and reopen Lacrima.", BUTTON_WIDTH + 52.0);
+                        let (_, track) = row.allocate_space(Vec2::new(44.0, BUTTON_HEIGHT));
+                        if toggle(&row, track, "Auto updates", self.library.auto_update_app, Vec2::new(44.0, 24.0)).clicked() {
+                            let mut next = self.library.clone();
+                            next.auto_update_app = !next.auto_update_app;
+                            self.select_profile(next);
+                            if self.library.auto_update_app && self.app_update.can_check() {
+                                self.app_update.check(ui.ctx(), true);
+                            }
+                        }
+                        if row.add_enabled(self.app_update.can_check(),
+                            Button::new("Check for updates").min_size(Vec2::new(BUTTON_WIDTH, BUTTON_HEIGHT))).clicked() {
                             self.app_update.check(ui.ctx(), true);
                         }
                     }
-                    if row.add_enabled(self.app_update.can_check(),
-                        Button::new("Check for updates").min_size(Vec2::new(BUTTON_WIDTH, BUTTON_HEIGHT))).clicked() {
-                        self.app_update.check(ui.ctx(), true);
+                    if filter.row(ui, "App", "Performance preset graphics show changes") {
+                        self.performance_view(ui);
                     }
-                    self.performance_view(ui);
-                    ui.add_space(18.0);
-                    section(ui, "Account");
-                    self.account.settings(ui);
-                    ui.add_space(18.0);
-                    section(ui, "Mods");
-                    if switch(
-                        ui,
-                        "Hide NSFW mods",
-                        "Filter mature content from Online Mods.",
-                        self.library.hide_nsfw,
-                    ) {
-                        let mut next = self.library.clone();
-                        next.hide_nsfw = !next.hide_nsfw;
-                        self.select_profile(next);
+                    if filter.row(ui, "Account", "Steam sign in sign out refresh sync delete cloud data") {
+                        self.account.settings(ui);
                     }
-                    if switch(
-                        ui,
-                        "Hide crygup's mods",
-                        "Hide the crygup's mods tab in Online Mods.",
-                        self.library.hide_crygup_tab,
-                    ) {
-                        let mut next = self.library.clone();
-                        next.hide_crygup_tab = !next.hide_crygup_tab;
-                        self.select_profile(next);
+                    self.tracking.settings(ui, &self.root, self.account.tracking_account(), &mut filter);
+                    if filter.row(ui, "Mods", "Sound preview volume clips playback") {
+                        let controls = ACTION_WIDTH.min(ui.available_width());
+                        let mut row = action_group(ui, "Sound preview volume",
+                            "Set the volume for clips in Preview sounds.", controls);
+                        crate::sound::mod_preview::volume_slider(&mut row);
                     }
-                    let current = self.library.profile();
-                    let total = current.mods.len();
-                    let count = current.mods.iter().filter(|item| item.enabled).count();
-                    let summary = format!("{count} of {total} enabled in {}", current.name);
-                    if let Some(index) = actions(
-                        ui,
-                        "Installed mods",
-                        &summary,
-                        &[("Enable all", count < total), ("Disable all", count > 0)],
-                    ) {
-                        let mut next = self.library.clone();
-                        for item in next.mods_mut() {
-                            item.enabled = index == 0;
-                        }
-                        self.select_profile(next);
-                    }
-                    if deadlock::missing_bundle(self.library.profile())
-                        && actions(
+                    if filter.row(ui, "Mods", "Hide NSFW mods filter mature content online") {
+                        if switch(
                             ui,
-                            "Bundled mods",
-                            "Reinstall missing bundled mods.",
-                            &[("Restore", true)],
+                            "Hide NSFW mods",
+                            "Filter mature content from Online Mods.",
+                            self.library.hide_nsfw,
+                        ) {
+                            let mut next = self.library.clone();
+                            next.hide_nsfw = !next.hide_nsfw;
+                            self.select_profile(next);
+                        }
+                    }
+                    if filter.row(ui, "Mods", "Hide crygup's mods tab online") {
+                        if switch(
+                            ui,
+                            "Hide crygup's mods",
+                            "Hide the crygup's mods tab in Online Mods.",
+                            self.library.hide_crygup_tab,
+                        ) {
+                            let mut next = self.library.clone();
+                            next.hide_crygup_tab = !next.hide_crygup_tab;
+                            self.select_profile(next);
+                        }
+                    }
+                    if filter.row(ui, "Mods", "Installed mods enable all disable all") {
+                        let current = self.library.profile();
+                        let total = current.mods.iter().filter(|item| item.available()).count();
+                        let count = current.mods.iter().filter(|item| item.enabled && item.available()).count();
+                        let summary = format!("{count} of {total} enabled in {}", current.name);
+                        if let Some(index) = actions(
+                            ui,
+                            "Installed mods",
+                            &summary,
+                            &[("Enable all", count < total), ("Disable all", count > 0)],
+                        ) {
+                            let mut next = self.library.clone();
+                            for item in next.mods_mut().iter_mut().filter(|item| item.available()) {
+                                item.enabled = index == 0;
+                            }
+                            self.select_profile(next);
+                        }
+                    }
+                    if deadlock::missing_bundle(self.library.profile()) && filter.row(ui, "Mods", "Bundled mods reinstall missing restore") {
+                        if actions(
+                                ui,
+                                "Bundled mods",
+                                "Reinstall missing bundled mods.",
+                                &[("Restore", true)],
+                            )
+                            .is_some()
+                            && let Err(e) = deadlock::install_bundles(&self.root, &mut self.library)
+                        {
+                            self.notice = Some(crate::Notice::new(e.to_string(), true));
+                        }
+                    }
+                    if filter.row(ui, "Profiles", "Current profile change rename duplicate") {
+                        let current = &self.library.profile().name;
+                        match actions(
+                            ui,
+                            "Current profile",
+                            current,
+                            &[("Change", true), ("Rename", true), ("Duplicate", true)],
+                        ) {
+                            Some(0) => {
+                                self.open_picker = true;
+                                ui.ctx().request_repaint();
+                            }
+                            Some(index) => {
+                                let (action, name) = if index == 1 {
+                                    (NameAction::Rename, current.clone())
+                                } else {
+                                    (
+                                        NameAction::Duplicate,
+                                        profile::unique_name(&self.library, current),
+                                    )
+                                };
+                                self.profile_name = Some(ProfileName {
+                                    action,
+                                    index: self.library.active,
+                                    name,
+                                });
+                            }
+                            None => {}
+                        }
+                    }
+                    if filter.row(ui, "Profiles", "Export profile share as code file") {
+                        match actions(
+                            ui,
+                            "Export profile",
+                            "Codes expire after 24 hours.",
+                            &[("As code", true), ("As file", true)],
+                        ) {
+                            Some(0) => self.share_dialog = Some(ShareDialog::Export(false)),
+                            Some(1) => self.share_dialog = Some(ShareDialog::File(true)),
+                            _ => {}
+                        }
+                    }
+                    if filter.row(ui, "Profiles", "Import profile from code file add new") {
+                        match actions(
+                            ui,
+                            "Import profile",
+                            "Add a new profile.",
+                            &[("From code", true), ("From file", true)],
+                        ) {
+                            Some(0) => {
+                                self.share_dialog = Some(ShareDialog::Import(String::new(), None))
+                            }
+                            Some(1) => self.transfer_profile(ui.ctx(), None),
+                            _ => {}
+                        }
+                    }
+                    if filter.row(ui, "Profiles", "Import from another manager copy profiles mods choose source") {
+                        if actions(
+                            ui,
+                            "Import from another manager",
+                            "Copy profiles and mods from other mod managers.",
+                            &[("Choose source", true)],
                         )
                         .is_some()
-                        && let Err(e) = deadlock::install_bundles(&self.root, &mut self.library)
-                    {
-                        self.notice = Some((e.to_string(), true));
-                    }
-
-                    ui.add_space(18.0);
-                    section(ui, "Profiles");
-                    let current = &self.library.profile().name;
-                    match actions(
-                        ui,
-                        "Current profile",
-                        current,
-                        &[("Change", true), ("Rename", true), ("Duplicate", true)],
-                    ) {
-                        Some(0) => {
-                            self.open_picker = true;
-                            ui.ctx().request_repaint();
+                        {
+                            self.migration = Some(Default::default());
                         }
-                        Some(index) => {
-                            let (action, name) = if index == 1 {
-                                (NameAction::Rename, current.clone())
-                            } else {
-                                (
-                                    NameAction::Duplicate,
-                                    profile::unique_name(&self.library, current),
-                                )
-                            };
-                            self.profile_name = Some(ProfileName {
-                                action,
-                                index: self.library.active,
-                                name,
-                            });
+                    }
+                    if filter.row(ui, "Uninstall", "Uninstall the app remove local data from this PC") {
+                        if actions(ui, "Uninstall the app", "Remove the app and its data from this PC.", &[("Uninstall", true)]).is_some()
+                            && crate::uninstall::confirm(&self.root)
+                        {
+                            self.tracking.stop_full_history();
+                            match crate::uninstall::schedule(&self.root, self.library.install.as_deref()) {
+                                Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                                Err(error) => self.notice = Some(crate::Notice::new(error.to_string(), true)),
+                            }
                         }
-                        None => {}
                     }
-                    match actions(
-                        ui,
-                        "Export profile",
-                        "Codes expire after 24 hours.",
-                        &[("As code", true), ("As file", true)],
-                    ) {
-                        Some(0) => self.share_dialog = Some(ShareDialog::Export(false)),
-                        Some(1) => self.share_dialog = Some(ShareDialog::File(true)),
-                        _ => {}
+                    if filter.row(ui, "Other", "Track full game history while Lacrima is open background save games we missed") {
+                        self.tracking.full_history_setting(ui, &self.root, self.account.tracking_account());
                     }
-                    match actions(
-                        ui,
-                        "Import profile",
-                        "Add a new profile.",
-                        &[("From code", true), ("From file", true)],
-                    ) {
-                        Some(0) => {
-                            self.share_dialog = Some(ShareDialog::Import(String::new(), None))
-                        }
-                        Some(1) => self.transfer_profile(ui.ctx(), None),
-                        _ => {}
+                    if filter.row(ui, "Other", concat!("Version Source GitHub repository commit ", env!("LACRIMA_BUILD_VERSION"))) {
+                        version_row(ui);
                     }
-                    if actions(
-                        ui,
-                        "Import from another manager",
-                        "Copy profiles and mods from other mod managers.",
-                        &[("Choose source", true)],
-                    )
-                    .is_some()
-                    {
-                        self.migration = Some(Default::default());
+                    if filter.last_section.is_none() {
+                        ui.weak("No matching settings.");
                     }
                 });
             });
     }
 }
 
-fn section(ui: &mut Ui, title: &str) {
+fn help_faq(ui: &mut Ui) {
+    const QUESTIONS: &[(&str, &str)] = &[
+        (
+            "How do I play without mods?",
+            "You can launch directly through steam or click the arrow next to Start modded to start vanilla Deadlock",
+        ),
+        (
+            "How do I bring my mods over from another manager?",
+            "Use the Choose source button under Import from another manager. Select your old manager and its data folder. Review the profiles and mods before you import them.",
+        ),
+        (
+            "How do I use a community modpack?",
+            "Open Modpacks, select a pack in Browse, then choose Get Modpack. Choose Install into profile to add its mods to your current profile, or Launch with these mods to use the pack for one session.",
+        ),
+        (
+            "How can I report a modpack?",
+            "You can report a mod in the Lacrima Discord",
+        ),
+        (
+            "How do I share a profile?",
+            "Open Settings and find Export profile. Choose As code to share it for 24 hours, or As file to keep a copy.",
+        ),
+        (
+            "What does Possible conflict mean?",
+            "Two enabled mods replace the same file. In Installed Mods, choose Reorder mods and move the one you want above the other. Save the order and restart Deadlock. If the mods still conflict, disable one.",
+        ),
+        (
+            "What does Repair change?",
+            "Repair compares the files a mod changes with the current game files. When it can merge a game update with the mod’s changes, it saves a separate copy for modded launches. If the mod still fails, choose Undo Repair to use the original.",
+        ),
+    ];
+    section(ui, "FAQ");
+    let id = ui.id().with("help question");
+    let mut open = ui.data(|d| d.get_temp::<usize>(id));
+    for (index, &(question, answer)) in QUESTIONS.iter().enumerate() {
+        let p = colors(ui);
+        let width = ui.available_width();
+        let question_text = ui.painter().layout(
+            question.to_owned(),
+            FontId::proportional(16.),
+            p.text,
+            (width - 56.).max(1.),
+        );
+        let (row, response) = ui.allocate_exact_size(
+            Vec2::new(width, (question_text.size().y + 18.).max(42.)),
+            Sense::click(),
+        );
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            open = if open == Some(index) {
+                None
+            } else {
+                Some(index)
+            };
+            ui.data_mut(|d| {
+                if let Some(i) = open {
+                    d.insert_temp(id, i);
+                } else {
+                    d.remove::<usize>(id);
+                }
+            });
+        }
+        let expanded = open == Some(index);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, expanded, question)
+        });
+        let fill = if response.hovered() || response.has_focus() {
+            p.hover
+        } else {
+            p.panel
+        };
+        ui.painter().rect_filled(row, 5, fill);
+        ui.painter().galley(
+            egui::pos2(
+                row.left() + 14.,
+                row.center().y - question_text.size().y * 0.5,
+            ),
+            question_text,
+            p.text,
+        );
+        let tip = row.right_center() - Vec2::new(17., 0.);
+        let points = if expanded {
+            [Vec2::new(-4., 2.), Vec2::new(0., -2.), Vec2::new(4., 2.)]
+        } else {
+            [Vec2::new(-4., -2.), Vec2::new(0., 2.), Vec2::new(4., -2.)]
+        };
+        for segment in points.windows(2) {
+            ui.painter().line_segment(
+                [tip + segment[0], tip + segment[1]],
+                Stroke::new(1.5_f32, p.muted),
+            );
+        }
+        if expanded {
+            let answer_text = ui.painter().layout(
+                answer.to_owned(), FontId::proportional(15.), p.text, (row.width() - 28.).max(1.),
+            );
+            let (answer_row, answer_response) = ui.allocate_exact_size(
+                Vec2::new(row.width(), answer_text.size().y + 20.), Sense::hover(),
+            );
+            ui.painter().rect_filled(answer_row, 3, p.side);
+            ui.painter().galley(answer_row.min + Vec2::new(14., 10.), answer_text, p.text);
+            answer_response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, answer));
+        }
+        ui.add_space(3.);
+    }
+}
+
+const SOURCE_URL: &str = "https://github.com/crygup/lacrima";
+
+fn version_row(ui: &mut Ui) {
+    let version = env!("LACRIMA_BUILD_VERSION");
+    if actions(ui, "Version", version, &[("Source", true)]).is_some() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(SOURCE_URL));
+    }
+}
+
+pub(crate) struct SettingsFilter {
+    words: Vec<String>,
+    last_section: Option<&'static str>,
+}
+
+impl SettingsFilter {
+    fn new(query: &str) -> Self {
+        Self { words: query.split_whitespace().map(str::to_lowercase).collect(), last_section: None }
+    }
+
+    fn matches(&self, group: &str, terms: &str) -> bool {
+        if self.words.is_empty() { return true; }
+        let text = format!("{group} {terms}").to_lowercase();
+        self.words.iter().all(|word| text.contains(word))
+    }
+
+    pub(crate) fn row(&mut self, ui: &mut Ui, group: &'static str, terms: &str) -> bool {
+        if !self.matches(group, terms) { return false; }
+        if self.last_section != Some(group) {
+            if self.last_section.is_some() { ui.add_space(18.); }
+            section(ui, group);
+            self.last_section = Some(group);
+        }
+        true
+    }
+}
+
+pub(crate) fn section(ui: &mut Ui, title: &str) {
     let p = colors(ui);
     ui.horizontal(|ui| {
         let heading = ui.label(RichText::new(title).size(20.0).strong().color(p.accent));
@@ -545,7 +735,9 @@ fn section(ui: &mut Ui, title: &str) {
 
 fn labels(ui: &Ui, rect: Rect, title: &str, detail: &str) {
     let p = colors(ui);
-    for (text, y, size, color) in [(title, -11.5, 17.0, p.text), (detail, 12.5, 14.5, p.muted)] {
+    let title_y = if detail.is_empty() { 0.0 } else { -11.5 };
+    for (text, y, size, color) in [(title, title_y, 17.0, p.text), (detail, 12.5, 14.5, p.muted)] {
+        if text.is_empty() { continue; }
         let mut job = egui::text::LayoutJob::simple_singleline(
             text.into(),
             FontId::proportional(size),
@@ -634,7 +826,7 @@ pub(super) fn compact_switch(ui: &mut Ui, title: &str, on: &mut bool) {
     }
 }
 
-fn switch(ui: &mut Ui, title: &str, detail: &str, on: bool) -> bool {
+pub(super) fn switch(ui: &mut Ui, title: &str, detail: &str, on: bool) -> bool {
     let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
     let mut text = row;
     text.set_right(row.right() - 60.0);
