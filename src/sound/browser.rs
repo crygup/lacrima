@@ -605,10 +605,9 @@ impl Browser {
     fn cards(&mut self, ui: &mut Ui, cat: &Catalog, icons: &mut Icons, base: egui::Color32) {
         let p = colors(ui);
         let mut clicked = None;
-        ScrollArea::vertical()
+        crate::scroll::show(ScrollArea::vertical()
             .id_salt(("sound folders", self.folder))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .auto_shrink([false, false]), ui, |ui| {
                 let cols = ((ui.available_width() + 8.) / 208.).floor().max(1.) as usize;
                 let width = ((ui.available_width() + 8.) / cols as f32 - 8.).floor();
                 ui.spacing_mut().item_spacing = vec2(8., 8.);
@@ -714,7 +713,7 @@ impl Browser {
         if reset {
             scroll = scroll.vertical_scroll_offset(0.);
         }
-        scroll.show_rows(ui, 50., n, |ui, range| {
+        crate::scroll::show_rows(scroll, ui, 50., n, |ui, range| {
             for i in range {
                 let c = &self.filtered.get(i).map_or_else(
                     || self.missing[i - self.filtered.len()].clone(),

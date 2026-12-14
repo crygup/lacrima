@@ -39,7 +39,7 @@ impl Updates {
     pub fn check(&mut self, root: &Path, mods: &[Mod], ctx: &eframe::egui::Context) {
         let folders = mods
             .iter()
-            .filter(|m| m.origin.is_some() || m.filename == online::BUILD_TOOLS_FILE)
+            .filter(|m| m.available() && (m.origin.is_some() || m.filename == online::BUILD_TOOLS_FILE))
             .map(|m| &m.folder);
         if self.folders.iter().ne(folders.clone()) {
             *self = Self {
@@ -78,7 +78,7 @@ impl Updates {
         self.checked = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        let mods = mods.to_vec();
+        let mods: Vec<_> = mods.iter().filter(|m| m.available()).cloned().collect();
         let root = root.to_owned();
         let ctx = ctx.clone();
         let previous = self.available.clone();

@@ -339,3 +339,35 @@ pub(super) fn preview(archive: &Archive, path: &str, edit: &Edit) -> Result<(Vec
     let compiled = heatel::Sound::parse(&sound, &mut Budget::default())?;
     Ok((compiled.file().into_owned(), compiled.duration()))
 }
+
+// WinMM expects a WAV file in memory. Decode compressed game audio before handing it to Windows.
+pub(super) fn mod_clip(archive: &Archive, key: &str, volume: u8) -> Result<(Vec<u8>, f32)> {
+    let entry = archive.entries.get(key).ok_or("This clip is missing.")?;
+    let audio = game_audio(archive.read(entry, LIMIT)?)?;
+    preview_wave(&audio, volume)
+}
+
+fn preview_wave(audio: &Audio, volume: u8) -> Result<(Vec<u8>, f32)> {
+    let length = u32::try_from(audio.samples.len() * 2)?;
+    let channels = u16::try_from(audio.channels)?;
+    let block = channels * 2;
+    let mut wav = Vec::with_capacity(44 + length as usize);
+    wav.extend(b"RIFF");
+    wav.extend((36 + length).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(channels.to_le_bytes());
+    wav.extend(audio.rate.to_le_bytes());
+    wav.extend((audio.rate * u32::from(block)).to_le_bytes());
+    wav.extend(block.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(length.to_le_bytes());
+    let gain = i32::from(volume.min(100));
+    wav.extend(audio.samples.iter().flat_map(|&sample| {
+        ((i32::from(sample) * gain / 100) as i16).to_le_bytes()
+    }));
+    let seconds = audio.samples.len() as f32 / audio.channels as f32 / audio.rate as f32;
+    Ok((wav, seconds))
+}

@@ -3,7 +3,6 @@ use crate::{
     deadlock::{Library, Mod},
     online::{self, Details, Listing, Results, Search, Site, Sort},
     online_images::{Preview, Previews, filter_icon},
-    primary,
 };
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, RichText, Sense, Stroke, TextEdit, Ui, Vec2,
@@ -68,36 +67,84 @@ pub enum Card {
 
 impl Card {
     // Grid cards keep their positions. Only the detail window scrolls.
-    pub fn details(self, ui: &mut Ui, name: &str, show: impl FnOnce(&mut Ui)) -> bool {
+    pub fn details(
+        self,
+        ui: &mut Ui,
+        name: &str,
+        host: egui::Id,
+        viewer: &mut crate::skin_preview::Viewer,
+        body: impl FnOnce(&mut Ui),
+        actions: impl FnOnce(&mut Ui, &mut crate::skin_preview::Viewer),
+    ) -> bool {
+        let body = |ui: &mut Ui| {
+            if let Some(font) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Body) {
+                font.size = 16.0;
+            }
+            body(ui);
+        };
+        let key = ui.id().with("mod details");
+        let footer = |ui: &mut Ui, viewer: &mut crate::skin_preview::Viewer| {
+            ui.separator();
+            ui.spacing_mut().interact_size.y = MOD_ACTION_SIZE.y;
+            ui.horizontal_wrapped(|ui| actions(ui, viewer));
+        };
         if self == Self::List {
-            show(ui);
+            ui.separator();
+            if viewer.show_page(ui, host) { return false; }
+            crate::scroll::show(egui::ScrollArea::vertical()
+                .id_salt(key)
+                .max_height(ui.ctx().content_rect().height() * 0.55)
+                , ui, body);
+            ui.scope(|ui| footer(ui, viewer));
             return false;
         }
-        let key = ui.id();
         let modal = crate::profile_modal(ui.ctx(), "mod details").show(ui.ctx(), |ui| {
-            let size = ui.ctx().content_rect().size() * 0.8;
-            ui.set_width(size.x.min(820.0));
-            // A modal remembers its last height, even when it only held a loading label.
-            // Restore the available space before the scroll area measures its contents.
-            ui.set_max_height(size.y.min(680.0));
+            let size = (ui.ctx().content_rect().size() - Vec2::splat(72.0))
+                .min(Vec2::new(1000.0, 760.0))
+                .max(Vec2::splat(1.0));
+            ui.set_width(size.x);
+            ui.set_max_height(size.y);
             let close = ui
                 .horizontal(|ui| {
+                    // Reserve the same space on both sides of the title.
+                    ui.allocate_space(Vec2::new(30.0, 1.0));
                     ui.add_sized(
-                        [ui.available_width() - 38.0, 30.0],
-                        egui::Label::new(RichText::new(name).size(19.0).strong()).truncate(),
+                        [(ui.available_width() - 30.0 - ui.spacing().item_spacing.x).max(1.0), 34.0],
+                        egui::Label::new(RichText::new(name).size(22.0).strong()).truncate(),
                     );
                     ui.add_sized([30.0, 30.0], egui::Button::new("×"))
                         .on_hover_text("Close details")
                         .clicked()
                 })
                 .inner;
-            egui::ScrollArea::vertical()
+            ui.separator();
+            if viewer.show_page(ui, host) {
+                return close;
+            }
+            // The actions can wrap when the window is narrow or the user zooms in.
+            let footer_id = key.with("footer height");
+            let footer_height = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(48.0);
+            crate::scroll::show(egui::ScrollArea::vertical()
                 .id_salt(key)
+                .max_height(
+                    (ui.available_height() - footer_height - ui.spacing().item_spacing.y).max(1.0),
+                )
                 .auto_shrink([false, true])
-                .show(ui, show);
+                , ui, body);
+            let actual = ui.scope(|ui| footer(ui, viewer)).response.rect.height();
+            if (actual - footer_height).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(footer_id, actual));
+                ui.ctx().request_discard("mod details footer resized");
+            }
             close
         });
-        modal.inner || modal.should_close() || back_from_preview(ui.ctx(), &modal)
+        let close = modal.should_close() || back_from_preview(ui.ctx(), &modal);
+        if close && !modal.inner && !modal.backdrop_response.clicked() && viewer.showing(host) {
+            viewer.back();
+            ui.ctx().request_repaint();
+            return false;
+        }
+        modal.inner || close
     }
 }
 
@@ -161,7 +208,7 @@ fn multi_picker<T: Clone + PartialEq>(
         many => format!("{} {group}", many.len()),
     };
     let mut changed = false;
-    egui::ComboBox::from_id_salt(group)
+    crate::dropdown::Dropdown::from_id_salt(group)
         .width(if group == "sources" {
             SOURCE_WIDTH
         } else {
@@ -222,6 +269,7 @@ pub(super) enum Tab {
 
 #[derive(Default)]
 pub struct Catalog {
+    sizes: DownloadSizes,
     hidden_open: bool,
     tab: Tab,
     crygup_query: String,
@@ -243,10 +291,15 @@ pub struct Catalog {
     pending: Option<Receiver<(Results, Option<Search>)>>,
     cancel_search: std::sync::Arc<std::sync::atomic::AtomicBool>,
     expanded: Option<Expanded>,
+    pack_preview: Option<(Listing, Expanded)>,
     previews: Previews,
 }
 
 struct Expanded {
+    preview_archive: online::PreviewArchive,
+    archive_revision: Option<chrono::DateTime<chrono::Utc>>,
+    preview_index: Option<online::preview_index::PreviewIndex>,
+    sounds: Option<crate::sound::mod_preview::Preview>,
     site: Site,
     id: String,
     image: usize,
@@ -255,9 +308,11 @@ struct Expanded {
 }
 
 pub enum CatalogAction {
+    AddToPack(Option<String>,crate::modpacks::Entry),
+    ResolveModLink(Listing),
     Rule(crate::mod_menu::Change),
     Bookmark(Listing),
-    ChooseFolder(Listing),
+    FileBookmark(Listing, usize),
     Install(Listing),
     Uninstall(usize),
 }
@@ -317,23 +372,23 @@ impl InstalledMedia {
         }
     }
 
-    pub fn crygup_icon(&mut self, ui: &mut Ui) {
-        let image = self.previews.crygup_icon(ui.ctx());
-        ui.image((image.id(), Vec2::splat(46.0)));
-    }
-
-    pub fn icon(&mut self, ui: &mut Ui, item: &Mod) {
+    pub fn icon(&mut self, ui: &mut Ui, item: &Mod, own: Option<&str>) {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
-        self.paint_icon(ui, item, rect, false);
+        self.paint_icon(ui, item, rect, own);
     }
 
-    pub fn paint_icon(&mut self, ui: &mut Ui, item: &Mod, rect: egui::Rect, own: bool) {
+    pub fn paint_icon(&mut self, ui: &mut Ui, item: &Mod, rect: egui::Rect, own: Option<&str>) {
+        self.paint_origin_icon(ui, rect, &item.folder, &item.name, item.origin.as_ref(), own);
+    }
+
+    pub(crate) fn paint_origin_icon(&mut self, ui: &mut Ui, rect: egui::Rect, key: &str, name: &str,
+        origin: Option<&crate::online::Origin>, own: Option<&str>) {
         if !ui.is_rect_visible(rect) {
             return;
         }
-        if own {
-            let image = self.previews.crygup_icon(ui.ctx());
-            paint_cover(ui, rect, image);
+        if let Some(id) = own {
+            let image = crate::online_images::crygup_icon(ui.ctx(), id);
+            paint_cover(ui, rect, &image);
             return;
         }
         let in_flight = self
@@ -342,9 +397,9 @@ impl InstalledMedia {
             .filter(|(_, detail)| matches!(detail.details, DetailState::Loading(_)))
             .count();
         if in_flight < 4
-            && let Some(origin) = &item.origin
+            && let Some(origin) = origin
         {
-            self.details.entry(item.folder.clone()).or_insert_with(|| {
+            self.details.entry(key.to_owned()).or_insert_with(|| {
                 let page = match origin.site {
                     Site::Deadlocker => Some(format!("https://deadlocker.net/mod/{}", origin.id)),
                     _ => origin
@@ -354,7 +409,7 @@ impl InstalledMedia {
                 let listing = Listing {
                     safe_for_browse: false,
                     origin: origin.clone(),
-                    name: item.name.clone(),
+                    name: name.to_owned(),
                     detail: String::new(),
                     author: None,
                     thumbnail: None,
@@ -369,7 +424,7 @@ impl InstalledMedia {
         }
         let preview =
             self.details
-                .get(&item.folder)
+                .get(key)
                 .and_then(|(_, detail)| match &detail.details {
                     DetailState::Ready(details) => details.images.first().map(String::as_str),
                     _ => None,
@@ -398,12 +453,9 @@ impl InstalledMedia {
         detail.page(listing)
     }
 
-    pub fn show_details(&mut self, ui: &mut Ui, folder: &str) -> bool {
+    pub fn show_details(&mut self, ui: &mut Ui, folder: &str) {
         if let Some((listing, detail)) = self.details.get_mut(folder) {
             detail.show(ui, listing, &mut self.previews);
-            true
-        } else {
-            false
         }
     }
 }
@@ -412,6 +464,115 @@ enum DetailState {
     Loading(Receiver<Result<Details, String>>),
     Ready(Details),
     Failed(String),
+}
+
+type SizeKey = (Site, String, Option<i64>);
+
+enum SizeStatus {
+    Pending,
+    Ready(Option<u64>),
+}
+
+#[derive(Default)]
+struct DownloadSizes {
+    ready: HashMap<SizeKey, (Instant, Option<u64>)>,
+    pending: HashMap<SizeKey, Receiver<Option<u64>>>,
+}
+
+impl DownloadSizes {
+    fn lookup(&mut self, ui: &Ui, row: &Listing) -> SizeStatus {
+        let key = (row.origin.site, row.origin.id.clone(), row.updated.map(|d| d.timestamp()));
+        self.pending.retain(|key, rx| match rx.try_recv() {
+            Err(TryRecvError::Empty) => true,
+            value => {
+                self.ready.insert(key.clone(), (Instant::now(), value.ok().flatten()));
+                false
+            }
+        });
+        if let Some((at, value)) = self.ready.get(&key)
+            && at.elapsed() < Duration::from_secs(if value.is_some() { 900 } else { 120 }) {
+            return SizeStatus::Ready(*value);
+        }
+        if self.pending.len() < 3 && !self.pending.contains_key(&key) {
+            if self.ready.len() >= 512
+                && let Some(old) = self.ready.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                self.ready.remove(&old);
+            }
+            let (tx, rx) = mpsc::channel();
+            self.pending.insert(key, rx);
+            let row = row.clone();
+            let ctx = ui.ctx().clone();
+            thread::spawn(move || {
+                let _ = tx.send(online::package_bytes(&row).ok());
+                ctx.request_repaint();
+            });
+        }
+        SizeStatus::Pending
+    }
+}
+
+fn download_size_text(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.;
+    let value = if mb < 0.01 { "<0.01".into() }
+        else if mb < 1. { format!("{mb:.2}").trim_end_matches('0').trim_end_matches('.').to_owned() }
+        else { format!("{mb:.0}") };
+    format!("{value}mb")
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum InstallLocation { Catalog, Details }
+
+fn catalog_install_button(sizes: &mut DownloadSizes, ui: &mut Ui, row: &Listing,
+    installed: Option<usize>, busy: bool, location: InstallLocation) -> Option<CatalogAction> {
+    let size = Vec2::new(INSTALL_WIDTH, 30.);
+    if let Some(index) = installed {
+        return ui.add_enabled(!busy, egui::Button::new("Uninstall").min_size(size))
+            .clicked().then_some(CatalogAction::Uninstall(index));
+    }
+    if !row.downloadable {
+        ui.add_enabled(false, egui::Button::new("Unavailable").min_size(size));
+        return None;
+    }
+    let mut label = "Install".to_owned();
+    if location == InstallLocation::Details
+        && let SizeStatus::Ready(Some(bytes)) = sizes.lookup(ui, row) {
+        label = format!("Install ({})", download_size_text(bytes));
+    }
+    let response = crate::primary_action(ui, &label, size, !busy);
+    if location == InstallLocation::Catalog {
+        egui::Tooltip::for_enabled(&response).show(|ui| {
+            match sizes.lookup(ui, row) {
+                SizeStatus::Pending => ui.label("Checking download size"),
+                SizeStatus::Ready(Some(bytes)) => ui.label(download_size_text(bytes)),
+                SizeStatus::Ready(None) => ui.label("Download size unavailable"),
+            };
+        });
+    }
+    response.clicked().then(|| CatalogAction::Install(row.clone()))
+}
+
+impl Catalog {
+    pub(crate) fn open_pack_preview(&mut self, ui: &Ui, entry: crate::modpacks::Entry) {
+        let mut origin = entry.origin();
+        origin.gamebanana = (origin.site == Site::GameBanana).then(|| origin.id.parse().ok()).flatten();
+        let row = Listing::from_origin(entry.name, origin);
+        let detail = Expanded::open(ui, &row);
+        self.pack_preview = Some((row, detail));
+    }
+
+    pub(crate) fn has_pack_preview(&self) -> bool { self.pack_preview.is_some() }
+
+    pub(crate) fn show_pack_preview(&mut self, ui: &mut Ui, library: &Library, root: &std::path::Path, busy: bool, viewer: &mut crate::skin_preview::Viewer) -> Option<CatalogAction> {
+        let (row, detail) = self.pack_preview.as_mut()?;
+        detail.update();
+        self.previews.update(ui.ctx());
+        let mut action = None;
+        if detail.detail_view(ui, Card::Grid, row, library, root, busy, viewer, &mut self.previews, &mut self.sizes, &mut action)
+            || matches!(action, Some(CatalogAction::Install(_) | CatalogAction::Uninstall(_))) {
+            self.pack_preview = None;
+        }
+        action
+    }
 }
 
 impl Expanded {
@@ -432,6 +593,10 @@ impl Expanded {
             DetailState::Loading(receive)
         };
         Self {
+            preview_archive: Default::default(),
+            archive_revision: listing.updated,
+            preview_index: None,
+            sounds: None,
             site: listing.origin.site,
             id: listing.origin.id.clone(),
             image: 0,
@@ -442,6 +607,66 @@ impl Expanded {
 
     fn matches(&self, row: &Listing) -> bool {
         self.site == row.origin.site && self.id == row.origin.id
+    }
+
+    fn detail_view(&mut self, ui: &mut Ui, kind: Card, row: &Listing, library: &Library,
+        root: &std::path::Path, busy: bool, viewer: &mut crate::skin_preview::Viewer,
+        previews: &mut Previews, sizes: &mut DownloadSizes, action: &mut Option<CatalogAction>) -> bool {
+        let page = self.page(row).map(str::to_owned);
+        let mods = &library.profile().mods;
+        let installed = mods.iter().position(|item| row.installed_as(item));
+        let host = egui::Id::new(("online preview", library.active, row.origin.site, &row.origin.id));
+        let mut matching = mods.iter().filter(|item| row.installed_as(item));
+        let local_item = matching.next().filter(|_| matching.next().is_none());
+        let local = local_item.and_then(|item| crate::deadlock::mod_folder(root, item).ok())
+            .map(|dir| dir.join("pak_dir.vpk"));
+        if self.archive_revision != row.updated {
+            self.sounds = None;
+            self.preview_index = None;
+            self.preview_archive = Default::default();
+            self.archive_revision = row.updated;
+        }
+        if (installed.is_some() || row.downloadable) && self.preview_index.as_ref().is_none_or(|index| index.local != local || index.game != library.install) {
+            self.preview_index = Some(online::preview_index::PreviewIndex::start(ui.ctx(), row, local.clone(), library.install.as_deref()));
+        }
+        let mut index = self.preview_index.take();
+        let empty = online::preview_index::Packages::default();
+        let packages = index.as_mut().map(|index| index.packages(ui)).unwrap_or(&empty);
+        let shared = (local.is_none() && !packages.sounds.is_empty() && !packages.models.is_empty())
+            .then(|| self.preview_archive.clone());
+        let mut sounds = self.sounds.take();
+        let mut sounds_open = sounds.is_some() && !viewer.showing(host);
+        let closed = kind.details(ui, &row.name, host, viewer,
+            |ui| self.show(ui, row, previews),
+            |ui, viewer| {
+                if let Some(result) = catalog_install_button(sizes, ui, row, installed, busy, InstallLocation::Details) {
+                    *action = Some(result);
+                }
+                if !packages.sounds.is_empty() {
+                    let button = ui.button("Preview sounds");
+                    if button.clicked() { sounds_open = !sounds_open; }
+                    egui::Popup::from_response(&button)
+                        .id(host.with("sound files"))
+                        .align(egui::RectAlign::TOP_END)
+                        .gap(4.)
+                        .open_bool(&mut sounds_open)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.set_width(360_f32.min(ui.ctx().content_rect().width() - 24.).max(1.));
+                            sounds.get_or_insert_with(|| {
+                                crate::sound::mod_preview::Preview::open(row.clone(), local, packages.sounds.clone(), shared.clone())
+                            }).show(ui);
+                        });
+                }
+                viewer.online_button(ui, host, library.install.as_deref(), row, local_item.map(|item| (root, item)), &packages.models, shared.as_ref());
+                if let Some(page) = page { open_page_button(ui, &page); }
+                if let Some(result) = ui.add_enabled_ui(!busy, |ui| crate::mod_menu::bookmark_menu(ui, &library.bookmarks, &library.bookmark_folders, row, false)).inner {
+                    *action = Some(result);
+                }
+            });
+        self.preview_index = index;
+        if sounds_open { self.sounds = sounds; }
+        closed
     }
 
     fn page<'a>(&'a self, row: &'a Listing) -> Option<&'a str> {
@@ -467,7 +692,6 @@ impl Expanded {
     }
 
     fn show(&mut self, ui: &mut Ui, row: &Listing, previews: &mut Previews) {
-        ui.separator();
         if row.origin.site == Site::Crygup {
             let catalog = online::crygup_catalog();
             ui.add(
@@ -582,7 +806,10 @@ fn gallery(
     let row = if enlarged {
         egui::Rect::from_center_size(ui.max_rect().center(), bounds)
     } else {
-        ui.allocate_space(bounds).1
+        let available = ui
+            .allocate_space(Vec2::new(ui.available_width(), bounds.y))
+            .1;
+        egui::Rect::from_center_size(available.center(), bounds)
     };
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -655,7 +882,11 @@ impl Catalog {
         self.queued = Some(Instant::now());
     }
 
+    pub fn leave_pack_preview(&mut self) {
+        if let Some((_, details)) = &mut self.pack_preview { details.sounds = None; details.preview_archive = Default::default(); }
+    }
     pub fn leave(&mut self) {
+        if let Some(details) = &mut self.expanded { details.sounds = None; details.preview_archive = Default::default(); }
         self.crygup_open = false;
     }
 
@@ -797,7 +1028,7 @@ impl Catalog {
             &h.name
         });
         let before_sort = self.sort;
-        egui::ComboBox::from_id_salt("online sort")
+        crate::dropdown::Dropdown::from_id_salt("online sort")
             .width(FILTER_WIDTH)
             .truncate()
             .selected_text(self.sort.label())
@@ -809,7 +1040,7 @@ impl Catalog {
         categories || heroes || before_sort != self.sort
     }
 
-    pub fn show(&mut self, ui: &mut Ui, library: &Library, busy: bool) -> Option<CatalogAction> {
+    pub fn show(&mut self, ui: &mut Ui, library: &Library, root: &std::path::Path, busy: bool, viewer: &mut crate::skin_preview::Viewer, packs: &[crate::modpacks::Pack]) -> Option<CatalogAction> {
         let profile = library.profile();
         let bookmarks = library.bookmarks.as_slice();
         if library.hide_crygup_tab && self.tab == Tab::Crygup {
@@ -910,7 +1141,7 @@ impl Catalog {
                         width -= 3.0 * (FILTER_WIDTH + spacing);
                     }
                     let edited =
-                        catalog_search(ui, width, &mut self.query, "Search online mods").changed();
+                        catalog_search(ui, width, &mut self.query, "Search mods or paste a mod link").changed();
                     let switched =
                         multi_picker(ui, "sources", &Site::ALL, &mut self.sites, |s| s.label());
                     let filters = wide && self.filter_pickers(ui);
@@ -1008,6 +1239,7 @@ impl Catalog {
                 .then(|| folders.branch(self.folders.view));
             let rows: Vec<_> = rows
                 .iter()
+                .filter(|row| row.origin.available())
                 .filter(|row| branch.as_ref().is_none_or(|ids| ids.contains(&folders.location(row))))
                 .map(|row| {
                     if self.tab == Tab::Bookmarks && row.origin.site == Site::Crygup {
@@ -1041,11 +1273,11 @@ impl Catalog {
             rows.retain(|row| !crate::mod_menu::excluded(&library.rules, row));
         }
         let pagination = if self.tab == Tab::Browse { 37. } else { 0. };
-        egui::ScrollArea::vertical()
+        crate::scroll::show(egui::ScrollArea::vertical()
             .id_salt(("online mods", self.tab, self.revision, self.position().1))
             .max_height((ui.available_height() - pagination).max(0.0))
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            , ui, |ui| {
                 let before = self.folders.view;
                 let has_folders = self.tab == Tab::Bookmarks && self.folders.cards(ui, library, grid, busy);
                 if self.folders.view != before {
@@ -1081,24 +1313,7 @@ impl Catalog {
                         "Bookmark"
                     };
                     let installed = profile.mods.iter().position(|item| row.installed_as(item));
-                    let install_button = |ui: &mut Ui| {
-                        let button = if installed.is_some() {
-                            egui::Button::new("Uninstall")
-                        } else if row.downloadable {
-                            primary(ui, "Install")
-                        } else {
-                            egui::Button::new("Unavailable")
-                        };
-                        let enabled = !busy && (installed.is_some() || row.downloadable);
-                        ui.add_enabled(enabled, button.min_size(Vec2::new(INSTALL_WIDTH, 30.0)))
-                            .clicked()
-                            .then(|| {
-                                installed.map_or_else(
-                                    || CatalogAction::Install(row.clone()),
-                                    CatalogAction::Uninstall,
-                                )
-                            })
-                    };
+
                     ui.push_id((row.origin.site, &row.origin.id), |ui| {
                         Frame::new()
                             .fill(colors(ui).panel)
@@ -1115,8 +1330,8 @@ impl Catalog {
                                     let top = ui.vertical(|ui| {
                                         let rect = grid_image(ui);
                                         if row.origin.site == Site::Crygup {
-                                            let icon = self.previews.crygup_icon(ui.ctx());
-                                            paint_cover(ui, rect, icon);
+                                            let icon = crate::online_images::crygup_icon(ui.ctx(), &row.origin.id);
+                                            paint_cover(ui, rect, &icon);
                                         } else {
                                             paint_thumbnail(
                                                 ui,
@@ -1143,9 +1358,9 @@ impl Catalog {
                                         crate::mod_menu::menu(
                                             ui,
                                             row,
-                                            bookmarks,
-                                            &library.rules,
+                                            bookmarks, &library.bookmark_folders, &library.rules, packs, None,
                                             busy,
+                                            installed.is_some(),
                                             &mut install,
                                         )
                                     });
@@ -1188,7 +1403,7 @@ impl Catalog {
                                             |ui| {
                                                 ui.set_width(header_width);
                                                 if row.origin.site == Site::Crygup {
-                                                    let icon = self.previews.crygup_icon(ui.ctx());
+                                                    let icon = crate::online_images::crygup_icon(ui.ctx(), &row.origin.id);
                                                     ui.image((icon.id(), Vec2::splat(46.0)));
                                                 } else {
                                                     thumbnail(
@@ -1216,9 +1431,9 @@ impl Catalog {
                                             crate::mod_menu::menu(
                                                 ui,
                                                 row,
-                                                bookmarks,
-                                                &library.rules,
+                                                bookmarks, &library.bookmark_folders, &library.rules, packs, None,
                                                 busy,
+                                                installed.is_some(),
                                                 &mut install,
                                             )
                                         });
@@ -1242,7 +1457,7 @@ impl Catalog {
                                             ui.weak("Right-click to choose a folder.");
                                         });
                                     mark.context_menu(|ui| {
-                                        crate::mod_menu::menu(ui, row, bookmarks, &library.rules, busy, &mut install);
+                                        crate::mod_menu::menu(ui, row, bookmarks, &library.bookmark_folders, &library.rules, packs, None, busy, installed.is_some(), &mut install);
                                     });
                                     if !busy && mark.hovered() {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1256,7 +1471,7 @@ impl Catalog {
                                     if !busy && mark.clicked() {
                                         install = Some(CatalogAction::Bookmark(row.clone()));
                                     }
-                                    if let Some(action) = install_button(ui) {
+                                    if let Some(action) = catalog_install_button(&mut self.sizes, ui, row, installed, busy, InstallLocation::Catalog) {
                                         install = Some(action);
                                     }
                                     if expand_arrow(ui, &row.name, is_open)
@@ -1274,33 +1489,7 @@ impl Catalog {
                                     .as_mut()
                                     .filter(|details| details.matches(row))
                                 {
-                                    let closed = kind.details(ui, &row.name, |ui| {
-                                        expanded.show(ui, row, &mut self.previews);
-                                        ui.separator();
-                                        ui.horizontal_wrapped(|ui| {
-                                            if kind == Card::Grid
-                                                && let Some(action) = install_button(ui)
-                                            {
-                                                install = Some(action);
-                                            }
-                                            if let Some(page) = expanded.page(row) {
-                                                open_page_button(ui, page);
-                                            }
-                                            if ui
-                                                .add_enabled_ui(!busy, |ui| {
-                                                    icon_action(ui, bookmark_label, Some(marked))
-                                                })
-                                                .inner
-                                            {
-                                                install =
-                                                    Some(CatalogAction::Bookmark(row.clone()));
-                                            }
-                                            let folder_button = if marked { "Move to folder" } else { "Bookmark in folder" };
-                                            if ui.add_enabled(!busy, egui::Button::new(folder_button).min_size(MOD_ACTION_SIZE)).clicked() {
-                                                install = Some(CatalogAction::ChooseFolder(row.clone()));
-                                            }
-                                        });
-                                    });
+                                    let closed = expanded.detail_view(ui, kind, row, library, root, busy, viewer, &mut self.previews, &mut self.sizes, &mut install);
                                     if closed
                                         || (kind == Card::Grid
                                             && matches!(
@@ -1308,7 +1497,7 @@ impl Catalog {
                                                 Some(
                                                     CatalogAction::Install(_)
                                                         | CatalogAction::Uninstall(_)
-                                                        | CatalogAction::ChooseFolder(_)
+                                                        | CatalogAction::FileBookmark(_, _)
                                                 )
                                             ))
                                     {
@@ -1482,7 +1671,7 @@ pub fn open_page_button(ui: &mut Ui, page: &str) {
     }
 }
 
-fn icon_action(ui: &mut Ui, label: &str, bookmark: Option<bool>) -> bool {
+pub(crate) fn icon_action(ui: &mut Ui, label: &str, bookmark: Option<bool>) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()

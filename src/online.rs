@@ -14,8 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "../site/src/catalog.rs"]
+#[path = "shared/catalog.rs"]
 mod catalog;
+mod preview_zip;
+pub(crate) mod preview_index;
 
 const CRYGUP_URL: &str = "https://lacrima.crygup.com/assets/mods/";
 pub const BUILD_TOOLS_FILE: &str = "crygup's build tools.vpk";
@@ -79,7 +81,8 @@ pub struct CrygupCatalog {
 }
 
 impl CrygupCatalog {
-    fn new(entries: Vec<Release>) -> Self {
+    fn new(mut entries: Vec<Release>) -> Self {
+        entries.retain(|r| r.info.id != UNAVAILABLE_RELEASE);
         Self {
             rows: entries.iter().map(|r| r.info.listing()).collect(),
             releases: entries
@@ -120,7 +123,8 @@ impl CrygupCatalog {
     }
 }
 
-const CACHE_FILE: &str = "crygup-catalog.json";
+const UNAVAILABLE_RELEASE: &str = "stat_tracker";
+const CACHE_FILE: &str = "crygup-catalog-v2.json";
 static OWN: LazyLock<RwLock<Arc<CrygupCatalog>>> = LazyLock::new(|| {
     let cached = crate::invite_launch::data_dir()
         .ok()
@@ -128,10 +132,11 @@ static OWN: LazyLock<RwLock<Arc<CrygupCatalog>>> = LazyLock::new(|| {
         .and_then(|data| CrygupCatalog::parse(&data).ok());
     RwLock::new(Arc::new(cached.unwrap_or_else(|| {
         let seed: Vec<Entry> =
-            serde_json::from_slice(include_bytes!("../site/catalog.json")).unwrap();
+            serde_json::from_slice(include_bytes!("shared/catalog.json")).unwrap();
         CrygupCatalog::new(
             seed.into_iter()
                 .map(|info| Release {
+                    bytes: None,
                     info,
                     updated: 0,
                     sha256: String::new(),
@@ -158,7 +163,7 @@ pub fn refresh_crygup(force: bool) -> Result<Arc<CrygupCatalog>> {
         return Ok(current);
     }
     let data = curl(
-        &format!("{CRYGUP_URL}catalog.json"),
+        &format!("{CRYGUP_URL}catalog-v2.json"),
         catalog::MAX_BYTES,
         20,
         &[],
@@ -198,6 +203,29 @@ fn crygup_release(id: &str) -> Result<Release> {
 }
 
 impl Listing {
+    pub fn mod_page(&self) -> Option<String> {
+        if let Some(url) = self.page.as_ref().filter(|url| is_https(url)) {
+            return Some(url.clone());
+        }
+        let id = checked_id(&self.origin).ok()?;
+        match self.origin.site {
+            Site::Crygup => Some(format!(
+                "https://github.com/crygup/deadlock-mods/tree/main/crygups_{id}"
+            )),
+            Site::Deadlocker => Some(format!("https://deadlocker.net/mod/{id}")),
+            Site::DeadlockMods if id.starts_with("sound_") => {
+                let sound = id.strip_prefix("sound_")?.parse::<u64>().ok()?;
+                Some(format!("https://gamebanana.com/sounds/{sound}"))
+            }
+            // Old Deadlock Mods bookmarks can have a numeric ID for either a mod or a sound.
+            Site::DeadlockMods if self.origin.gamebanana.is_none() => None,
+            Site::GameBanana | Site::DeadlockMods => {
+                let id = self.origin.gamebanana.or_else(|| id.parse::<u64>().ok())?;
+                Some(format!("https://gamebanana.com/mods/{id}"))
+            }
+        }
+    }
+
     pub fn from_origin(name: String, origin: Origin) -> Self {
         Self {
             name,
@@ -264,6 +292,10 @@ pub struct Origin {
 }
 
 impl Origin {
+    pub(crate) fn available(&self) -> bool {
+        self.site != Site::Crygup || self.id != UNAVAILABLE_RELEASE
+    }
+
     pub fn matches(&self, other: &Self) -> bool {
         (self.site == other.site && self.id == other.id)
             || self
@@ -459,7 +491,7 @@ pub(crate) fn system_tool(name: &str) -> Command {
     command
 }
 
-pub(crate) fn curl(url: &str, max_size: u64, seconds: u32, params: &[(&str, &str)]) -> Command {
+pub(crate) fn curl_options(url: &str, max_size: u64, seconds: u32) -> Command {
     let mut command = system_tool("curl.exe");
     command.args([
         "--disable",
@@ -490,6 +522,11 @@ pub(crate) fn curl(url: &str, max_size: u64, seconds: u32, params: &[(&str, &str
         "lacrima",
         "--get",
     ]);
+    command
+}
+
+pub(crate) fn curl(url: &str, max_size: u64, seconds: u32, params: &[(&str, &str)]) -> Command {
+    let mut command = curl_options(url, max_size, seconds);
     for (key, value) in params {
         command
             .arg("--data-urlencode")
@@ -499,13 +536,18 @@ pub(crate) fn curl(url: &str, max_size: u64, seconds: u32, params: &[(&str, &str
     command
 }
 
-fn json<T: DeserializeOwned>(url: &str, params: &[(&str, &str)]) -> Result<T> {
+pub(crate) fn json<T: DeserializeOwned>(url: &str, params: &[(&str, &str)]) -> Result<T> {
     let output = curl(url, 32 * 1024 * 1024, 25, params).output()?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr)
-            .trim()
-            .to_owned()
-            .into());
+        let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let code = output.status.code();
+        if matches!(code, Some(6 | 7 | 18 | 28 | 52 | 55 | 56))
+            || (code == Some(22)
+                && matches!(error.split_whitespace().last(), Some("500" | "502" | "503" | "504")))
+        {
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, error).into());
+        }
+        return Err(error.into());
     }
     Ok(serde_json::from_slice(&output.stdout)?)
 }
@@ -552,6 +594,77 @@ struct DmmMod {
     download_count: Option<u64>,
     remote_updated_at: Option<String>,
     remote_added_at: Option<String>,
+}
+
+// GameBanana assigns Mod and Sound IDs separately. Only Mod IDs can be
+// shared with other catalogs in the existing bookmark and account format.
+fn banana_link(url: &str) -> Option<(&'static str, u64)> {
+    let (kind, id) = url.strip_prefix("https://gamebanana.com/")?.split_once('/')?;
+    let model = match kind {
+        "mods" => "Mod",
+        "sounds" => "Sound",
+        _ => return None,
+    };
+    let id = id.trim_end_matches('/').parse::<u64>().ok()?;
+    (id > 0).then_some((model, id))
+}
+
+fn linked_listing(input: &str, hide_nsfw: bool) -> Result<Listing> {
+    let link = input.trim().split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    if let Some(row) = crygup_catalog().rows.iter().find(|r| r.mod_page().as_deref() == Some(link)) {
+        return Ok(row.clone());
+    }
+    if let Some(id) = link.strip_prefix("https://deadlocker.net/mod/") {
+        let mut origin = Origin { site: Site::Deadlocker, id: id.into(), gamebanana: None, installed_at: None, package: None };
+        let id = checked_id(&origin)?;
+        let data: serde_json::Value = json(&format!("https://deadlocker.net/api/v1/mods/{id}"), &[])?;
+        let item = &data["mod"];
+        if item["id"] != id || !item["deleted_at"].is_null() { return Err("This Deadlocker mod is unavailable.".into()); }
+        origin.gamebanana = item["gamebanana_id"].as_u64();
+        let mut row = Listing::from_origin(item["title"].as_str().ok_or("Missing mod title.")?.into(), origin);
+        row.safe_for_browse = item["is_nsfw"] == false;
+        row.thumbnail = item["main_image"].as_str().map(small_image);
+        row.author = item["author"].as_str().map(str::to_owned);
+        row.detail = item["gb_category"].as_str().unwrap_or_default().into();
+        return Ok(row)
+    }
+    let source = banana_link(link).or_else(|| {
+        ["https://deadlockmods.com/mod/", "https://deadlockmods.app/mod/"].iter()
+            .find_map(|prefix| link.strip_prefix(prefix)).and_then(|s| s.parse::<u64>().ok()).map(|id| ("Mod", id))
+    }).ok_or("Paste a GameBanana, Deadlocker, Deadlock Mods, or crygup mod page link.")?;
+    let (model,id) = source;
+    let data = banana_profile(model,id)?;
+    let mut row = Listing::from_origin(data["_sName"].as_str().ok_or("Missing mod title.")?.into(), index_origin(Site::GameBanana,model,id));
+    row.safe_for_browse = data["_bHasContentRatings"] == false && data["_sInitialVisibility"].as_str()==Some("show");
+    if hide_nsfw && data["_bHasContentRatings"].is_null() && data["_sInitialVisibility"] == "show" {
+        // GameBanana puts the content rating on its search record for some listings.
+        let records: BananaPage = json("https://gamebanana.com/apiv11/Util/Search/Results", &[
+            ("_sModelName", model), ("_idGameRow", "20948"), ("_sSearchString", &row.name),
+        ])?;
+        row.safe_for_browse = records.rows.iter().any(|item| item.id == id && item.model == model
+            && item.rated == Some(false) && item.visibility.as_deref() == Some("show"));
+    }
+    row.detail = data["_aRootCategory"]["_sName"].as_str().unwrap_or_default().into();
+    let details = banana_details(data)?;
+    row.author = details.author;
+    row.thumbnail = details.images.first().cloned();
+    row.page = details.page;
+    Ok(row)
+}
+
+fn index_origin(site: Site, model: &str, id: u64) -> Origin {
+    let sound = model == "Sound";
+    Origin {
+        site: if sound { Site::DeadlockMods } else { site },
+        id: if sound { format!("sound_{id}") } else { id.to_string() },
+        gamebanana: (!sound).then_some(id),
+        installed_at: None,
+        package: None,
+    }
+}
+
+fn use_index(filters: &Filters, sort: Sort) -> bool {
+    !filters.categories.is_empty() || !filters.heroes.is_empty() || sort != Sort::Recommended
 }
 
 // Details fetch the full gallery separately. Keep just the cover in the search index.
@@ -781,10 +894,7 @@ fn list(
         }
         // The index also includes GameBanana's category and hero metadata.
         Site::DeadlockMods | Site::GameBanana
-            if site == Site::DeadlockMods
-                || !filters.categories.is_empty()
-                || !filters.heroes.is_empty()
-                || sort != Sort::Recommended =>
+            if site == Site::DeadlockMods || use_index(filters, sort) =>
         {
             let mut cache = DMM_CACHE
                 .lock()
@@ -811,12 +921,15 @@ fn list(
                                 .as_ref()
                                 .is_some_and(|author| author.to_lowercase().contains(&query)))
                 })
-                .filter(|item| site == Site::DeadlockMods || item.remote_id.parse::<u64>().is_ok())
+                .filter_map(|item| {
+                    let (model, id) = banana_link(item.remote_url.as_deref()?)?;
+                    (item.remote_id.parse::<u64>().ok()? == id).then_some((item, model, id))
+                })
                 .collect();
             match sort {
-                Sort::Downloads => rows.sort_by_key(|item| std::cmp::Reverse(item.download_count)),
+                Sort::Downloads => rows.sort_by_key(|(item, _, _)| std::cmp::Reverse(item.download_count)),
                 Sort::Updated => {
-                    rows.sort_by_cached_key(|item| std::cmp::Reverse(dmm_update(item)))
+                    rows.sort_by_cached_key(|(item, _, _)| std::cmp::Reverse(dmm_update(item)))
                 }
                 Sort::Recommended => {}
             }
@@ -825,15 +938,9 @@ fn list(
                 .into_iter()
                 .skip((page - 1) * PAGE_SIZE)
                 .take(PAGE_SIZE)
-                .map(|item| Listing {
+                .map(|(item, model, id)| Listing {
                     safe_for_browse: item.is_nsfw == Some(false),
-                    origin: Origin {
-                        site,
-                        id: item.remote_id.clone(),
-                        gamebanana: item.remote_id.parse().ok(),
-                        installed_at: None,
-                        package: None,
-                    },
+                    origin: index_origin(site, model, id),
                     name: item.name.clone(),
                     detail: item.category.clone().unwrap_or_default(),
                     author: item.author.clone(),
@@ -852,7 +959,7 @@ fn list(
             Ok((visible, more))
         }
         Site::GameBanana => {
-            let mut args = vec![("_nPage", page_text.as_str()), ("_sModelName", "Mod")];
+            let mut args = vec![("_nPage", page_text.as_str())];
             let url = if query.is_empty() {
                 "https://gamebanana.com/apiv11/Game/20948/Subfeed"
             } else {
@@ -864,7 +971,7 @@ fn list(
                 .rows
                 .into_iter()
                 .filter(|item| {
-                    item.model == "Mod"
+                    matches!(item.model.as_str(), "Mod" | "Sound")
                         && (!filters.hide_nsfw
                             || (item.rated == Some(false)
                                 && item.visibility.as_deref() == Some("show")))
@@ -872,13 +979,7 @@ fn list(
                 .map(|item| Listing {
                     safe_for_browse: item.rated == Some(false)
                         && item.visibility.as_deref() == Some("show"),
-                    origin: Origin {
-                        site,
-                        id: item.id.to_string(),
-                        gamebanana: Some(item.id),
-                        installed_at: None,
-                        package: None,
-                    },
+                    origin: index_origin(site, &item.model, item.id),
                     name: item.name,
                     detail: item.category.map(|c| c.name).unwrap_or_default(),
                     author: item.author.map(|a| a.name),
@@ -887,7 +988,7 @@ fn list(
                         .and_then(|media| media.images.iter().find_map(|image| image.url(true))),
                     page: item
                         .page
-                        .or_else(|| Some(format!("https://gamebanana.com/mods/{}", item.id))),
+                        .or_else(|| Some(format!("https://gamebanana.com/{}/{}", if item.model == "Sound" { "sounds" } else { "mods" }, item.id))),
                     downloadable: item.downloadable,
                     downloads: 0,
                     updated: item
@@ -924,6 +1025,7 @@ struct Feed {
 #[derive(Clone)]
 pub struct Search {
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    hide_nsfw: bool,
     feeds: Vec<Feed>,
     query: String,
     sort: Sort,
@@ -935,6 +1037,11 @@ impl Search {
         for site in Site::ALL {
             if !sites.is_empty() && !sites.contains(&site) {
                 continue;
+            }
+            if site == Site::GameBanana && use_index(&filters, sort)
+                && (sites.is_empty() || sites.contains(&Site::DeadlockMods))
+            {
+                continue; // Both feeds would return the same index.
             }
             let queries = if site == Site::Deadlocker {
                 filters.deadlocker_queries()
@@ -951,6 +1058,7 @@ impl Search {
         }
         Self {
             feeds,
+            hide_nsfw: filters.hide_nsfw,
             query,
             sort,
             cancel: Default::default(),
@@ -998,6 +1106,15 @@ impl Search {
     }
 
     pub fn load_page(&mut self, mut first: Option<&dyn Fn(&[Listing])>) -> Results {
+        if self.query.contains("://") {
+            let result = linked_listing(&self.query, self.hide_nsfw);
+            let (rows, errors) = match result {
+                Ok(row) if !self.hide_nsfw || row.safe_for_browse => (vec![row], vec![]),
+                Ok(_) => (vec![], vec!["This listing is hidden by your content filter.".into()]),
+                Err(e) => (vec![], vec![e.to_string()]),
+            };
+            return Results { rows, errors, more: false, heroes: vec![] };
+        }
         std::thread::scope(|scope| {
             let hero_job = scope.spawn(heroes);
             let mut rows = Vec::new();
@@ -1070,16 +1187,6 @@ struct LockerDetails {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DmmDetails {
-    author: Option<String>,
-    description: Option<String>,
-    remote_url: Option<String>,
-    #[serde(default)]
-    images: Vec<String>,
-}
-
-#[derive(Deserialize)]
 struct BananaDetails {
     #[serde(rename = "_aSubmitter")]
     author: Option<BananaAuthor>,
@@ -1093,11 +1200,8 @@ struct BananaDetails {
     media: Option<BananaMedia>,
 }
 
-fn banana_details(id: u64) -> Result<Details> {
-    let item: BananaDetails = json(
-        &format!("https://gamebanana.com/apiv11/Mod/{id}/ProfilePage"),
-        &[],
-    )?;
+fn banana_details(data: serde_json::Value) -> Result<Details> {
+    let item: BananaDetails = serde_json::from_value(data)?;
     Ok(Details {
         author: item.author.map(|author| author.name),
         description: item
@@ -1105,9 +1209,7 @@ fn banana_details(id: u64) -> Result<Details> {
             .filter(|text| !text.trim().is_empty())
             .or(item.description)
             .unwrap_or_default(),
-        page: item
-            .page
-            .or_else(|| Some(format!("https://gamebanana.com/mods/{id}"))),
+        page: item.page,
         images: item
             .media
             .into_iter()
@@ -1119,6 +1221,7 @@ fn banana_details(id: u64) -> Result<Details> {
 
 fn checked_id(origin: &Origin) -> Result<&str> {
     let id = &origin.id;
+    if !origin.available() { return Err("This mod is unavailable in this version of Lacrima.".into()); }
     if id.is_empty()
         || !id
             .bytes()
@@ -1127,10 +1230,6 @@ fn checked_id(origin: &Origin) -> Result<&str> {
         return Err("The catalog returned an invalid mod ID.".into());
     }
     Ok(id)
-}
-
-pub fn release_time(origin: &Origin) -> Result<Option<i64>> {
-    release_info(origin, false).map(|(time, _)| time)
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -1201,57 +1300,11 @@ pub fn release_info(
     origin: &Origin,
     check_requirements: bool,
 ) -> Result<(Option<i64>, Option<Vec<Required>>)> {
-    let id = checked_id(origin)?;
-    let url = match origin.site {
-        Site::Crygup => return Ok((Some(crygup_release(id)?.updated), Some(vec![]))),
-        Site::Deadlocker => format!("https://deadlocker.net/api/v1/mods/{id}"),
-        Site::DeadlockMods => format!("https://api.deadlockmods.app/api/v2/mods/{id}"),
-        Site::GameBanana => format!("https://gamebanana.com/apiv11/Mod/{id}/ProfilePage"),
-    };
-    let data: serde_json::Value = json(&url, &[])?;
-    let required = if !check_requirements {
-        None
-    } else if origin.site == Site::Deadlocker {
-        if let Some(gb) = origin
-            .gamebanana
-            .or_else(|| data["mod"]["gamebanana_id"].as_u64())
-        {
-            json::<serde_json::Value>(
-                &format!("https://gamebanana.com/apiv11/Mod/{gb}/ProfilePage"),
-                &[],
-            )
-            .ok()
-            .filter(|v| v["_aGame"]["_idRow"] == 20948)
-            .map(|v| requirements(&v))
-        } else {
-            Some(vec![])
-        }
-    } else if (origin.site == Site::GameBanana && data["_aGame"]["_idRow"] == 20948)
-        || (origin.site == Site::DeadlockMods && data.get("dependencies").is_some())
-    {
-        Some(requirements(&data))
-    } else {
-        None
-    };
-    let date = match origin.site {
-        Site::Crygup => unreachable!(),
-        Site::Deadlocker => {
-            let item = &data["mod"];
-            timestamp(item["gb_updated_at"].as_str())
-                .or_else(|| timestamp(item["updated_at"].as_str()))
-        }
-        Site::DeadlockMods => timestamp(data["remoteUpdatedAt"].as_str()),
-        Site::GameBanana => {
-            return Ok((
-                data["_tsDateUpdated"]
-                    .as_i64()
-                    .filter(|t| *t > 0)
-                    .or_else(|| data["_tsDateAdded"].as_i64()),
-                required,
-            ));
-        }
-    };
-    Ok((date.map(|date| date.timestamp()), required))
+    if origin.site == Site::Crygup {
+        return Ok((Some(crygup_release(checked_id(origin)?)?.updated), Some(vec![])));
+    }
+    let record = community_record(&mut origin.clone(), None)?;
+    Ok((record.updated, check_requirements.then(|| requirements(&record.data))))
 }
 
 pub fn details(listing: &Listing) -> Result<Details> {
@@ -1266,19 +1319,10 @@ pub fn details(listing: &Listing) -> Result<Details> {
             images: vec![],
             page: None,
         },
-        Site::DeadlockMods => {
-            let item: DmmDetails = json(
-                &format!("https://api.deadlockmods.app/api/v2/mods/{id}"),
-                &[],
-            )?;
-            Details {
-                author: item.author,
-                description: item.description.unwrap_or_default(),
-                page: item.remote_url,
-                images: item.images,
-            }
+        Site::DeadlockMods | Site::GameBanana => {
+            let record = community_record(&mut listing.origin.clone(), listing.page.as_deref())?;
+            banana_details(record.data)?
         }
-        Site::GameBanana => banana_details(id.parse()?)?,
         Site::Deadlocker => {
             let response: LockerDetailsResponse =
                 json(&format!("https://deadlocker.net/api/v1/mods/{id}"), &[])?;
@@ -1291,9 +1335,10 @@ pub fn details(listing: &Listing) -> Result<Details> {
             let mut author =
                 deadlocker_author(item.author, &listing.name, item.description.as_deref());
             let mut description = item.description.unwrap_or_default();
+            let source = locker_source(item.gamebanana_id, item.mod_link.as_deref())?;
             let mut page = listing.page.clone().or(item.mod_link);
-            if let Some(id) = item.gamebanana_id
-                && let Ok(original) = banana_details(id)
+            if let Some((model, id)) = source
+                && let Ok(original) = banana_profile(model, id).and_then(banana_details)
             {
                 author = original.author.or(author);
                 if !original.description.is_empty() {
@@ -1358,38 +1403,6 @@ pub fn image_bytes(url: &str) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-#[derive(Deserialize)]
-struct DeadlockerDetail {
-    #[serde(rename = "mod")]
-    item: DeadlockerDownload,
-}
-
-#[derive(Deserialize)]
-struct DeadlockerDownload {
-    gamebanana_id: Option<u64>,
-    download_url: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct RemoteFile {
-    #[serde(alias = "_sDownloadUrl")]
-    url: String,
-    #[serde(alias = "_sFile")]
-    name: String,
-    #[serde(alias = "_nFilesize")]
-    size: u64,
-    #[serde(rename = "_bIsArchived", default)]
-    archived: bool,
-}
-
-#[derive(Deserialize)]
-struct BananaFiles {
-    #[serde(rename = "_aGame", default)]
-    game: serde_json::Value,
-    #[serde(rename = "_aFiles", default)]
-    files: Vec<RemoteFile>,
-}
-
 fn supported(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [".vpk", ".zip", ".7z", ".rar"]
@@ -1397,61 +1410,294 @@ fn supported(name: &str) -> bool {
         .any(|ext| name.ends_with(ext))
 }
 
-fn download_url(origin: &mut Origin) -> Result<String> {
-    let id = checked_id(origin)?;
-    let files = match origin.site {
-        Site::Crygup => return Err("Use the crygup catalog.".into()),
-        Site::Deadlocker => {
-            let response: DeadlockerDetail =
-                json(&format!("https://deadlocker.net/api/v1/mods/{id}"), &[])?;
-            origin.gamebanana = response.item.gamebanana_id;
-            return response
-                .item
-                .download_url
-                .ok_or_else(|| "This mod has no download link.".into());
-        }
-        Site::DeadlockMods => json(
-            &format!("https://api.deadlockmods.app/api/v2/mods/{id}/download"),
-            &[],
-        )?,
-        Site::GameBanana => {
-            let item = json::<BananaFiles>(
-                &format!("https://gamebanana.com/apiv11/Mod/{id}/ProfilePage"),
-                &[],
-            )?;
-            if item.game["_idRow"] != 20948 {
-                return Err("GameBanana could not verify that this mod is for Deadlock.".into());
-            }
-            item.files
-        }
-    };
-    files
-        .into_iter()
-        .find(|file| !file.archived && file.size <= LIMIT && supported(&file.name))
-        .map(|file| file.url)
-        .ok_or_else(|| "No supported VPK, ZIP, 7z, or RAR download is available.".into())
+fn locker_source(id: Option<u64>, link: Option<&str>) -> Result<Option<(&'static str, u64)>> {
+    let source = link.and_then(banana_link);
+    if let (Some(id), Some((_, linked))) = (id, source)
+        && id != linked
+    {
+        return Err("Deadlocker returned conflicting GameBanana IDs.".into());
+    }
+    Ok(source.or_else(|| id.map(|id| ("Mod", id))))
 }
 
+fn banana_profile(model: &str, id: u64) -> Result<serde_json::Value> {
+    let data: serde_json::Value =
+        json(&format!("https://gamebanana.com/apiv11/{model}/{id}/ProfilePage"), &[])?;
+    if id == 0 || data["_idRow"] != id || data["_aGame"]["_idRow"] != 20948
+        || data["_sProfileUrl"].as_str().and_then(banana_link) != Some((model, id))
+        || data["_bIsTrashed"] == true || data["_bIsWithheld"] == true
+    {
+        return Err("GameBanana could not verify this Deadlock listing.".into());
+    }
+    Ok(data)
+}
+
+struct CommunityRecord {
+    data: serde_json::Value,
+    updated: Option<i64>,
+    preferred: Option<String>,
+}
+
+fn community_record(origin: &mut Origin, page: Option<&str>) -> Result<CommunityRecord> {
+    let id = checked_id(origin)?;
+    let mut preferred = None;
+    let (model, gb) = match origin.site {
+        Site::Crygup => return Err("Use the crygup catalog.".into()),
+        Site::Deadlocker => {
+            let data: serde_json::Value = match json(&format!("https://deadlocker.net/api/v1/mods/{id}"), &[]) {
+                Ok(data) => data,
+                Err(e) => {
+                    if let Some(gb) = origin.gamebanana
+                        && e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::ConnectionAborted)
+                    {
+                        let record = community_record(&mut index_origin(Site::GameBanana, "Mod", gb), None)?;
+                        if active_files(&record.data).take(2).count() == 1 {
+                            return Ok(record);
+                        }
+                    }
+                    return Err(e);
+                }
+            };
+            let item = &data["mod"];
+            if item["id"] != id || !item["deleted_at"].is_null() {
+                return Err("Deadlocker could not verify this listing.".into());
+            }
+            preferred = item["download_url"].as_str().map(str::to_owned);
+            match locker_source(item["gamebanana_id"].as_u64(), item["mod_link"].as_str())? {
+                Some(source) => source,
+                None if origin.gamebanana.is_none() => return Ok(CommunityRecord {
+                    updated: timestamp(item["source_info"]["updated_at"].as_str())
+                        .or_else(|| timestamp(item["updated_at"].as_str())).map(|t| t.timestamp()),
+                    data,
+                    preferred,
+                }),
+                None => return Err("Deadlocker removed the original mod source.".into()),
+            }
+        }
+        Site::DeadlockMods if id.starts_with("sound_") => ("Sound", id[6..].parse()?),
+        Site::DeadlockMods | Site::GameBanana => {
+            let gb = id.parse::<u64>()?;
+            let source = if origin.site == Site::DeadlockMods && page.is_none() {
+                // Older saved copies use a numeric ID even for sounds.
+                let data: serde_json::Value =
+                    json(&format!("https://api.deadlockmods.app/api/v2/mods/{id}"), &[])?;
+                data["remoteUrl"].as_str().and_then(banana_link)
+                    .ok_or("Deadlock Mods could not verify this listing.")?
+            } else {
+                page.and_then(banana_link).unwrap_or(("Mod", gb))
+            };
+            if source.1 != gb {
+                return Err("The catalog returned a different mod ID.".into());
+            }
+            source
+        }
+    };
+    if origin.gamebanana.is_some_and(|known| known != gb) {
+        return Err("The original GameBanana source changed.".into());
+    }
+    let data = banana_profile(model, gb)?;
+    if model == "Sound" && origin.site != Site::Deadlocker {
+        origin.site = Site::DeadlockMods;
+        origin.id = format!("sound_{gb}");
+    }
+    origin.gamebanana = (model == "Mod").then_some(gb);
+    // Authors can replace a file without posting a separate update.
+    let updated = selected_file(&data, preferred.as_deref())
+        .and_then(|file| file["_tsDateAdded"].as_i64())
+        .into_iter()
+        .chain(data["_tsDateUpdated"].as_i64())
+        .chain(data["_tsDateAdded"].as_i64())
+        .filter(|t| *t > 0)
+        .max();
+    Ok(CommunityRecord { data, updated, preferred })
+}
+
+fn active_files(data: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    data["_aFiles"].as_array().into_iter().flatten().filter(|file| {
+        file["_bIsArchived"] != true && file["_sFile"].as_str().is_some_and(supported)
+    })
+}
+
+fn selected_file<'a>(data: &'a serde_json::Value, preferred: Option<&str>) -> Option<&'a serde_json::Value> {
+    let mut files = active_files(data);
+    // Use the mirror's choice only while it still appears in the live file list.
+    let first = files.next()?;
+    Some(preferred.and_then(|url| files.find(|f| f["_sDownloadUrl"] == url)).unwrap_or(first))
+}
+
+struct DownloadTarget {
+    zip: bool,
+    url: String,
+    size: Option<u64>,
+    sha256: Option<String>,
+}
+
+fn file_size(value: &serde_json::Value) -> Result<u64> {
+    value.as_u64().filter(|n| (1..=LIMIT).contains(n))
+        .ok_or_else(|| "The file size is missing or exceeds the 1 GiB download limit.".into())
+}
+
+fn skin_target(info: &serde_json::Value) -> Result<DownloadTarget> {
+    const INVALID: &str = "Could not verify the Deadlock Skins file or variant.";
+    let path = info["page_url"].as_str()
+        .and_then(|s| s.strip_prefix("https://skinsdeadlock.net/skins/"))
+        .ok_or(INVALID)?.trim_end_matches('/');
+    let (skin, variant) = path.split_once('/').unwrap_or((path, ""));
+    let version = info["version"].as_str().ok_or(INVALID)?;
+    let [file] = info["files"].as_array().ok_or(INVALID)?.as_slice() else {
+        return Err(INVALID.into());
+    };
+    let name = file["name"].as_str().filter(|s| supported(s)).ok_or(INVALID)?;
+    let hash = file["sha256"].as_str().filter(|s| s.len() == 64
+        && s.bytes().all(|c| c.is_ascii_hexdigit())).ok_or(INVALID)?.to_ascii_lowercase();
+    let size = file_size(&file["size"])?;
+    if skin.is_empty() || version.is_empty() || [skin, variant, version, name].iter().any(|part|
+        matches!(*part, "." | "..") || !part.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    ) {
+        return Err(INVALID.into());
+    }
+    let api = format!("https://skinsdeadlock.net/api/dmm/download/{skin}/{version}/{variant}");
+    let resolved: serde_json::Value = json(api.trim_end_matches('/'), &[])?;
+    let url = format!("https://files.skinsdeadlock.net/{skin}/{}/{name}", &hash[..16]);
+    if resolved["url"] != url {
+        return Err(INVALID.into());
+    }
+    Ok(DownloadTarget { zip: false, url, size: Some(size), sha256: Some(hash) })
+}
+
+fn hosted_target(item: &serde_json::Value) -> Result<DownloadTarget> {
+    let source = &item["source_info"];
+    if source["site"] == "skinsdeadlock.net" && source["page_url"] == item["mod_link"] {
+        return skin_target(source);
+    }
+    let links = [item["download_url"].as_str(), item["mod_link"].as_str()];
+    let valid = |url: &str| is_https(url) && (url.starts_with("https://deadlocker.net/")
+        || url.starts_with("https://models.deadlocker.net/downloads/"))
+        && supported(url.split('?').next().unwrap_or_default());
+    let mut size = None;
+    let url = if let Some(files) = item["hosted_files"].as_array().filter(|f| !f.is_empty()) {
+        let chosen = links.into_iter().flatten()
+            .find_map(|link| files.iter().find(|f| f["url"] == link))
+            .or_else(|| files.iter().find(|f| f["name"].as_str().is_some_and(supported)))
+            .ok_or("Deadlocker has no supported file for this mod.")?;
+        size = chosen.get("size").map(file_size).transpose()?;
+        chosen["url"].as_str().filter(|url| valid(url))
+    } else {
+        links.into_iter().flatten().find(|url| valid(url))
+    };
+    let url = url.ok_or("Deadlocker has no verified download link. Check the mod's source page.")?;
+    Ok(DownloadTarget { zip: url.split('?').next().is_some_and(|p| p.to_ascii_lowercase().ends_with(".zip")), url: url.to_owned(), size, sha256: None })
+}
+
+impl CommunityRecord {
+    fn target(self) -> Result<DownloadTarget> {
+        if let Some(item) = self.data.get("mod") {
+            return hosted_target(item);
+        }
+        let file = selected_file(&self.data, self.preferred.as_deref())
+            .ok_or("No supported VPK, ZIP, 7z, or RAR download is available.")?;
+        let size = file_size(&file["_nFilesize"])?;
+        let id = file["_idRow"].as_u64().filter(|n| *n > 0).ok_or("Missing download ID.")?;
+        let url = format!("https://gamebanana.com/dl/{id}");
+        if file["_sDownloadUrl"] != url {
+            return Err("GameBanana returned an invalid download link.".into());
+        }
+        Ok(DownloadTarget { zip: file["_sFile"].as_str().is_some_and(|f| f.to_ascii_lowercase().ends_with(".zip")), url, size: Some(size), sha256: None })
+    }
+}
+
+pub(super) fn package_bytes(listing: &Listing) -> Result<u64> {
+    let (url, limit) = if listing.origin.site == Site::Crygup {
+        let id = checked_id(&listing.origin)?;
+        let release = crygup_release(id)?;
+        if let Some(bytes) = release.bytes.filter(|n| (1..=catalog::MAX_PACKAGE).contains(n)) {
+            return Ok(bytes);
+        }
+        (format!("{CRYGUP_URL}{id}-{}.vpk", release.sha256), catalog::MAX_PACKAGE)
+    } else {
+        let record = community_record(&mut listing.origin.clone(), listing.page.as_deref())?;
+        let target = record.target()?;
+        if let Some(bytes) = target.size { return Ok(bytes); }
+        (target.url, LIMIT)
+    };
+    let response = curl_options(&url, limit, 12).args(["--head", "--", &url]).output()?;
+    if response.status.success() {
+        let headers = String::from_utf8_lossy(&response.stdout);
+        if let Some(bytes) = headers.trim_end().rsplit("\r\n\r\n").next()
+            .and_then(|block| block.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<u64>().ok()).flatten()
+            })).filter(|n| (1..=limit).contains(n)) {
+            return Ok(bytes);
+        }
+    }
+    Err("Download size unavailable.".into())
+}
+
+fn download_target(listing: &mut Listing) -> Result<DownloadTarget> {
+    let record = community_record(&mut listing.origin, listing.page.as_deref())?;
+    listing.updated = record.updated
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .or(listing.updated);
+    record.target()
+}
+
+// Each open mod detail owns one archive. Workers share its files on disk, but each
+// preview keeps its own list of VPK variants and extracts into its own directory.
+#[derive(Clone, Default)]
+pub(crate) struct PreviewArchive(Arc<Mutex<Option<Download>>>);
+
+impl PreviewArchive {
+    pub(crate) fn fetch(&self, row: Listing, progress: &crate::transfer::Progress) -> Result<Download> {
+        let mut saved = self.0.lock().map_err(|_| "Could not open the preview archive.")?;
+        if progress.cancelled() { return Err(crate::transfer::CANCELLED.into()); }
+        if let Some(download) = saved.as_ref() {
+            return Ok(download.clone());
+        }
+        let download = Download::fetch(row, &[], progress)?;
+        *saved = Some(download.clone());
+        Ok(download)
+    }
+}
+
+#[derive(Clone)]
 pub struct Download {
     pub listing: Listing,
-    work: tempfile::TempDir,
+    work: Arc<tempfile::TempDir>,
     pub packages: Vec<String>,
     shards: Vec<String>,
-    direct: bool,
+    format: Format,
+}
+
+#[derive(Clone)]
+enum Format {
+    PreviewZip(Arc<preview_zip::RemoteZip>),
+    Vpk,
+    Zip,
+    Other,
 }
 
 impl Download {
-    fn verified(mut listing: Listing, release: &Release, bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn fits_preview_cache(&self) -> bool {
+        matches!(self.format, Format::PreviewZip(_)) || self.work.path().join("download").metadata()
+            .is_ok_and(|file| file.len() <= 64 * 1024 * 1024)
+    }
+    fn verified(mut listing: Listing, release: &Release, work: tempfile::TempDir) -> Result<Self> {
         use sha2::{Digest, Sha256};
+        let bytes = fs::read(work.path().join("download"))?;
         if bytes.len() as u64 > catalog::MAX_PACKAGE
             || !bytes.starts_with(&[0x34, 0x12, 0xaa, 0x55])
-            || format!("{:x}", Sha256::digest(bytes)) != release.sha256
+            || format!("{:x}", Sha256::digest(&bytes)) != release.sha256
         {
             return Err("The mod download failed verification.".into());
         }
+        // A reinstall from the old catalog must not bring automatic party-code copies back.
+        if listing.origin.id == "discord_status" && release.sha256 == crate::deadlock::LEGACY_STATUS_SHA256 {
+            fs::write(work.path().join("download"), include_bytes!("../assets/discord-status.vpk"))?;
+        } else if listing.origin.id == "config_editor" && release.sha256 == crate::deadlock::LEGACY_EDITOR_SHA256 {
+            fs::write(work.path().join("download"), include_bytes!("../assets/lacrima-settings.vpk"))?;
+        }
         listing.updated = chrono::DateTime::from_timestamp(release.updated, 0);
-        let work = tempfile::tempdir()?;
-        fs::write(work.path().join("download"), bytes)?;
         // Package names must remain stable across display name edits and profile imports.
         Ok(Self {
             packages: vec![format!(
@@ -1459,12 +1705,26 @@ impl Download {
                 listing.origin.id.replace('_', " ")
             )],
             listing,
-            work,
+            work: work.into(),
             shards: vec![],
-            direct: true,
+            format: Format::Vpk,
         })
     }
-    pub fn fetch(mut listing: Listing, installed: &[Mod]) -> Result<Self> {
+    pub fn fetch(listing: Listing, installed: &[Mod], progress: &crate::transfer::Progress) -> Result<Self> {
+        Self::fetch_inner(listing, installed, progress, false)
+    }
+    pub(crate) fn fetch_preview(listing: Listing, progress: &crate::transfer::Progress, models: &[String]) -> Result<Self> {
+        let download = Self::fetch_inner(listing, &[], progress, true)?;
+        // An optimized preview already contains a single reconstructed VPK.
+        if matches!(download.format, Format::Vpk) { Ok(download) } else { download.for_packages(models) }
+    }
+    pub(crate) fn for_packages(mut self, names: &[String]) -> Result<Self> {
+        self.packages.retain(|name| names.contains(name));
+        if self.packages.is_empty() { return Err("The mod files changed. Reopen the mod details.".into()); }
+        Ok(self)
+    }
+    fn fetch_inner(mut listing: Listing, installed: &[Mod], progress: &crate::transfer::Progress, preview: bool) -> Result<Self> {
+        progress.finding(&listing.name)?;
         if listing.origin.site == Site::Crygup {
             let release = crygup_release(&listing.origin.id)?;
             let package = listing.origin.package.take();
@@ -1474,13 +1734,18 @@ impl Download {
                 return Err("This mod is already installed in the active profile.".into());
             }
             let url = format!("{CRYGUP_URL}{}-{}.vpk", listing.origin.id, release.sha256);
-            let data = curl(&url, catalog::MAX_PACKAGE, 60, &[]).output()?;
-            if !data.status.success() {
-                return Err("Could not download the mod.".into());
-            }
-            return Self::verified(listing, &release, &data.stdout);
+            let work = tempfile::tempdir()?;
+            progress.download(&url, None, catalog::MAX_PACKAGE, work.path())?;
+            return Self::verified(listing, &release, work);
         }
-        let url = download_url(&mut listing.origin)?;
+        let target = match download_target(&mut listing) {
+            Err(e) if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::ConnectionAborted) => {
+                std::thread::sleep(Duration::from_millis(800));
+                progress.finding(&listing.name)?;
+                download_target(&mut listing)?
+            }
+            result => result?,
+        };
         if installed.iter().any(|item| {
             item.origin
                 .as_ref()
@@ -1488,23 +1753,25 @@ impl Download {
         }) {
             return Err("This mod is already installed in the active profile.".into());
         }
-        if !url.starts_with("https://") {
-            return Err("The catalog did not provide an HTTPS download.".into());
-        }
-        listing.updated = release_time(&listing.origin)
-            .ok()
-            .flatten()
-            .and_then(|time| chrono::DateTime::from_timestamp(time, 0))
-            .or(listing.updated);
         let work = tempfile::tempdir()?;
-        let archive = work.path().join("download");
-        let file = File::create(&archive)?;
-        let output = curl(&url, LIMIT, 300, &[]).stdout(file).output()?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr)
-                .trim()
-                .to_owned()
-                .into());
+        if preview && let Some(size) = target.size
+            && crate::skin_preview::ranges::fetch(&target.url, size, work.path(), progress).unwrap_or(false) {
+            return Self::inspect(listing, work);
+        }
+        if progress.cancelled() { return Err(crate::transfer::CANCELLED.into()); }
+        if preview && target.zip && target.sha256.is_none() && let Some(size) = target.size.filter(|s| *s >= 16 << 20)
+            && let Ok(Some((remote,packages))) = preview_zip::RemoteZip::open(&target.url,size,work.path(),progress) {
+            return Ok(Self { listing, work: work.into(), packages, shards: vec![], format: Format::PreviewZip(Arc::new(remote)) });
+        }
+        if progress.cancelled() { return Err(crate::transfer::CANCELLED.into()); }
+        progress.download(&target.url, target.size, LIMIT, work.path())?;
+        if let Some(expected) = target.sha256 {
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            io::copy(&mut File::open(work.path().join("download"))?, &mut hash)?;
+            if !expected.eq_ignore_ascii_case(&format!("{:x}", hash.finalize())) {
+                return Err("The mod download failed verification. Refresh the listing and try again.".into());
+            }
         }
         Self::inspect(listing, work)
     }
@@ -1516,35 +1783,100 @@ impl Download {
         if header == [0x34, 0x12, 0xaa, 0x55] {
             return Ok(Self {
                 listing,
-                work,
+                work: work.into(),
                 packages: vec!["download.vpk".into()],
                 shards: Vec::new(),
-                direct: true,
+                format: Format::Vpk,
             });
         }
+        if header == *b"PK\x03\x04" {
+            let zip = zip::ZipArchive::new(File::open(&archive)?)?;
+            let mut names = String::new();
+            for member in zip.file_names() {
+                let name = member?;
+                if names.len() + name.len() >= 4 * 1024 * 1024 {
+                    return Err("The archive has too many file names.".into());
+                }
+                if !name.chars().any(char::is_control) {
+                    names.push_str(&name);
+                    names.push('\n');
+                }
+            }
+            let (packages, shards) = package_members(names.lines(), true)?;
+            return Ok(Self { listing, work: work.into(), packages, shards, format: Format::Zip });
+        }
+        if header.starts_with(b"<") {
+            return Err("The mod host sent a web page. Check the mod page for an available download.".into());
+        }
+        // Windows tar converts full paths to the active code page. Keep its arguments relative.
         let mut command = system_tool("tar.exe");
-        command.arg("-tf").arg(&archive);
+        command.current_dir(work.path()).args(["-tf", "download"]);
         let mut listing_bytes = Vec::new();
         copy_output(command, &mut listing_bytes, 4 * 1024 * 1024)?;
-        let (packages, shards) = package_members(std::str::from_utf8(&listing_bytes)?)?;
+        let (packages, shards) = package_members(std::str::from_utf8(&listing_bytes)?.lines(), false)?;
         Ok(Self {
             listing,
-            work,
+            work: work.into(),
             packages,
             shards,
-            direct: false,
+            format: Format::Other,
         })
     }
 
-    pub fn unpack(&self, index: usize) -> Result<PathBuf> {
+    pub fn unpack(&self, index: usize, progress: &crate::transfer::Progress) -> Result<PathBuf> {
+        self.unpack_to(index, progress, self.work.path())
+    }
+
+    pub(crate) fn unpack_to(&self, index: usize, progress: &crate::transfer::Progress, destination: &Path) -> Result<PathBuf> {
+        progress.unpacking(&self.listing.name)?;
         let entry = self
             .packages
             .get(index)
             .ok_or("Choose a VPK from the download.")?;
         let archive = self.work.path().join("download");
-        let output = self.work.path().join("pak_dir.vpk");
-        if self.direct {
-            fs::rename(archive, &output)?;
+        let output = destination.join("pak_dir.vpk");
+        if let Format::PreviewZip(remote) = &self.format {
+            match remote.unpack(entry, &output, progress) {
+                Ok(()) => return Ok(output),
+                Err(_) if progress.cancelled() => return Err(crate::transfer::CANCELLED.into()),
+                Err(_) => {
+                    let full = Self::fetch(self.listing.clone(), &[], progress)?;
+                    let index = full.packages.iter().position(|p| p == entry).ok_or("The selected variant changed.")?;
+                    return full.unpack_to(index, progress, destination);
+                }
+            }
+        }
+        let mut zip = if matches!(self.format, Format::Zip) {
+            Some(zip::ZipArchive::new(File::open(&archive)?)?)
+        } else {
+            None
+        };
+        let mut copy = |member: &str, dest: &mut dyn io::Write, limit: u64| -> Result<u64> {
+            if progress.cancelled() { return Err(crate::transfer::CANCELLED.into()); }
+            if let Some(zip) = &mut zip {
+                match zip.by_name(member) {
+                    Ok(file) => {
+                        if file.size() > limit { return Err("The uncompressed download exceeds the size limit.".into()); }
+                        let expected = file.size();
+                        let count = io::copy(&mut file.take(expected + 1), dest)?;
+                        if count != expected { return Err("The downloaded archive is incomplete.".into()); }
+                        return Ok(count);
+                    }
+                    // Some older ZIP compression formats need the system extractor.
+                    Err(zip::result::ZipError::UnsupportedArchive(_)) if !member.contains(['[', ']']) => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let mut command = system_tool("tar.exe");
+            command.current_dir(self.work.path()).args(["-xOf", "download", "--", member]);
+            copy_output(command, dest, limit)
+        };
+        if matches!(self.format, Format::Vpk) {
+            if destination == self.work.path() {
+                fs::rename(archive, &output)?;
+            } else {
+                fs::copy(archive, &output)?;
+            }
         } else if self.shards.first().is_some_and(|s| s.to_ascii_lowercase().ends_with(".bmp")) {
             let dir = entry.strip_suffix("cursors.vpk").ok_or("Invalid cursor pack.")?;
             let mut images = std::collections::BTreeMap::new();
@@ -1552,10 +1884,8 @@ impl Download {
                 let Some(file) = member.strip_prefix(dir) else { continue };
                 let file = file.to_ascii_lowercase();
                 if !cursor_image(&file) { continue; }
-                let mut command = system_tool("tar.exe");
-                command.arg("-xOf").arg(&archive).arg("--").arg(member);
                 let mut data = Vec::new();
-                copy_output(command, &mut data, 2 * 1024 * 1024)?;
+                copy(member, &mut data, 2 * 1024 * 1024)?;
                 validate_cursor(&data)?;
                 images.insert(file, data);
             }
@@ -1564,9 +1894,7 @@ impl Download {
         } else {
             let mut remaining = LIMIT;
             let mut extract = |member: &str, target: &Path| -> Result<()> {
-                let mut command = system_tool("tar.exe");
-                command.arg("-xOf").arg(&archive).arg("--").arg(member);
-                remaining -= copy_output(command, &mut File::create_new(target)?, remaining)?;
+                remaining -= copy(member, &mut File::create_new(target)?, remaining)?;
                 Ok(())
             };
             extract(entry, &output)?;
@@ -1577,7 +1905,7 @@ impl Download {
                         continue;
                     };
                     if shard_suffix(suffix) {
-                        extract(shard, &self.work.path().join(format!("pak{suffix}")))?;
+                        extract(shard, &destination.join(format!("pak{suffix}")))?;
                     }
                 }
             }
@@ -1611,18 +1939,19 @@ pub(crate) fn validate_cursor(b: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn package_members(list: &str) -> Result<(Vec<String>, Vec<String>)> {
+fn package_members<'a>(list: impl Iterator<Item = &'a str>, literal: bool) -> Result<(Vec<String>, Vec<String>)> {
     let mut names = std::collections::BTreeMap::new();
     let mut cursors = std::collections::BTreeMap::new();
     let mut packages = Vec::new();
     let mut shards = Vec::new();
-    for entry in list.lines() {
+    for entry in list {
         let lower = entry.to_ascii_lowercase();
         if lower.starts_with('/')
             || lower.starts_with("__macosx/")
             || entry
                 .chars()
-                .any(|c| c.is_control() || matches!(c, '[' | ']' | '*' | '?' | '\\' | ':'))
+                .any(|c| c.is_control() || matches!(c, '*' | '?' | '\\' | ':'))
+            || (!literal && entry.contains(['[', ']']))
             || entry.split('/').any(|part| part == "..")
         {
             continue;
@@ -1665,7 +1994,7 @@ fn package_members(list: &str) -> Result<(Vec<String>, Vec<String>)> {
     Ok((packages, shards))
 }
 
-fn copy_output(mut command: Command, destination: &mut impl io::Write, limit: u64) -> Result<u64> {
+fn copy_output(mut command: Command, destination: &mut dyn io::Write, limit: u64) -> Result<u64> {
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -1,6 +1,7 @@
 mod audio;
 mod browser;
 mod catalog;
+pub(crate) mod mod_preview;
 mod topics;
 use browser::{Browser, Folder, Icons};
 use catalog::{Catalog, Clip};
@@ -50,11 +51,85 @@ impl Default for Edit {
 
 const GAME_ARCHIVE: &str = "game/citadel/pak01_dir.vpk";
 
+fn sound_slider(ui: &mut Ui, slider: egui::Slider<'_>, width: f32) -> egui::Response {
+    let palette = colors(ui);
+    ui.scope(|ui| {
+        let spacing = ui.spacing_mut();
+        spacing.slider_width = width.max(1.);
+        spacing.slider_rail_height = 4.;
+        spacing.interact_size.y = 16.;
+        let visuals = ui.visuals_mut();
+        visuals.selection.bg_fill = palette.accent;
+        let widgets = &mut visuals.widgets;
+        widgets.inactive.bg_fill = palette.muted;
+        widgets.hovered.bg_fill = palette.text;
+        widgets.active.bg_fill = palette.accent;
+        for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+            state.fg_stroke = egui::Stroke::NONE;
+            state.expansion = 0.;
+            state.corner_radius = 2.into();
+        }
+        ui.add(slider.show_value(false).trailing_fill(true)
+            .handle_shape(egui::style::HandleShape::Circle))
+    }).inner
+}
+
+fn slider_input<T>(ui: &mut Ui, key: &str, value: &mut T, range: std::ops::RangeInclusive<T>, unit: &str)
+where
+    T: egui::emath::Numeric + std::fmt::Display + std::str::FromStr,
+{
+    let width = ui.available_width() - 60. - ui.spacing().item_spacing.x - 16.;
+    let slider = sound_slider(ui, egui::Slider::new(value, range.clone()), width);
+    let id = ui.make_persistent_id(key);
+    let draft = ui.data_mut(|data| data.remove_temp::<String>(id));
+    let mut text = draft.filter(|_| !slider.changed() && ui.memory(|m| m.has_focus(id)))
+        .unwrap_or_else(|| format!("{value}{unit}"));
+    let field = crate::text_field(ui, [60., 28.], egui::TextEdit::singleline(&mut text)
+        .id(id).horizontal_align(egui::Align::Center).vertical_align(egui::Align::Center)
+        .char_limit(5));
+    let input = text.trim();
+    if field.changed()
+        && let Ok(number) = input.strip_suffix(unit).unwrap_or(input).trim().parse::<T>()
+        && range.contains(&number)
+    {
+        *value = number;
+    }
+    if field.has_focus() {
+        ui.data_mut(|data| data.insert_temp(id, text));
+    }
+}
+
+fn editor_slider_row(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui)) {
+    let width = ui.available_width();
+    let stacked = width < 290.;
+    if stacked {
+        ui.label(RichText::new(label).size(15.));
+    }
+    ui.horizontal(|ui| {
+        if !stacked {
+            let label_width = (width - 328.).max(122.) - ui.spacing().item_spacing.x;
+            ui.allocate_ui_with_layout(vec2(label_width, 28.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(label_width);
+                ui.label(RichText::new(label).size(15.));
+            });
+        }
+        control(ui);
+    });
+}
+
 fn game_sound(path: &str) -> bool {
     path.starts_with("sounds/") && path.ends_with(".vsnd_c")
 }
 
-pub fn stage(install: &Path, addons: &Path, edits: &Edits) -> Result<()> {
+pub fn stage(install: &Path, addons: &Path, edits: &Edits, mute_chat: bool) -> Result<()> {
+    let mut edits = std::borrow::Cow::Borrowed(edits);
+    if mute_chat {
+        // Valve chooses between six Chat.Wheel.Received clips. Keep explicit Sound Editor choices.
+        for n in 1..=6 {
+            edits.to_mut().entry(format!("sounds/ui/ui_chat_msg_received_{n:02}.vsnd_c"))
+                .or_insert_with(|| Edit { enabled: false, ..Edit::default() });
+        }
+    }
     if edits.is_empty() {
         return Ok(());
     }
@@ -108,7 +183,7 @@ struct Player {
     error: Option<String>,
 }
 impl Player {
-    fn preview(&mut self, ui: &mut Ui, catalog: &Arc<Catalog>, clip: &Clip, edit: &Edit) {
+    fn poll(&mut self, ui: &Ui) {
         if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             let rendered = self
                 .job
@@ -149,6 +224,11 @@ impl Player {
         if active {
             ui.ctx().request_repaint_after(Duration::from_millis(35));
         }
+    }
+
+    fn preview(&mut self, ui: &mut Ui, catalog: &Arc<Catalog>, clip: &Clip, edit: &Edit) {
+        self.poll(ui);
+        let active = self.playing.is_some() || self.job.is_some();
         let caption = if active { "Stop" } else { "Preview" };
         let play = ui
             .add_enabled(
@@ -352,24 +432,14 @@ impl Editor {
         }
         ui.separator();
         crate::settings::compact_switch(ui, "Play in game", &mut edit.enabled);
-        ui.spacing_mut().slider_width = (ui.available_width() - 4.).max(80.);
-        for (name, value) in [
-            ("Volume", format!("{}%", edit.volume)),
-            ("Pitch", format!("{} semitones", edit.pitch)),
-        ] {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(name).size(15.));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.colored_label(p.muted, value)
-                });
+        ui.push_id(&clip.path, |ui| {
+            editor_slider_row(ui, "Volume", |ui| {
+                slider_input(ui, "volume", &mut edit.volume, 0..=200, "%");
             });
-            let slider = if name == "Volume" {
-                egui::Slider::new(&mut edit.volume, 0..=200)
-            } else {
-                egui::Slider::new(&mut edit.pitch, -12..=12)
-            };
-            ui.add(slider.show_value(false));
-        }
+            editor_slider_row(ui, "Pitch (semitones)", |ui| {
+                slider_input(ui, "pitch", &mut edit.pitch, -12..=12, "");
+            });
+        });
         ui.colored_label(p.muted, "Pitch also changes playback speed.");
         if clip.kind.group == "Voice lines" {
             ui.colored_label(p.muted, "Edited voice lines lose their lip sync.");
@@ -504,9 +574,8 @@ impl App {
         if busy {
             detail.disable();
         }
-        ScrollArea::vertical()
-            .id_salt("clip controls")
-            .show(&mut detail, |ui| {
+        crate::scroll::show(ScrollArea::vertical()
+            .id_salt("clip controls"), &mut detail, |ui| {
                 egui::Frame::new()
                     .fill(p.panel)
                     .corner_radius(6)

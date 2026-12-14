@@ -10,7 +10,7 @@ use std::{
 };
 
 pub fn filter_icon(ctx: &Context, name: &str) -> eframe::egui::Image<'static> {
-    use eframe::egui::{Id, Image, Rect, Vec2, pos2};
+    use eframe::egui::{Id, Image, Vec2};
     if name == "Local Mods" {
         let key = Id::new("file icon");
         let texture = ctx
@@ -25,30 +25,35 @@ pub fn filter_icon(ctx: &Context, name: &str) -> eframe::egui::Image<'static> {
             .tint(crate::palette(ctx).text);
     }
     if name == online::Site::Crygup.label() {
-        let key = Id::new("crygup filter icon");
-        let texture = ctx
-            .data(|d| d.get_temp::<TextureHandle>(key))
-            .unwrap_or_else(|| {
-                let icon = Previews::default().crygup_icon(ctx).clone();
-                ctx.data_mut(|d| d.insert_temp(key, icon.clone()));
-                icon
-            });
+        let texture = crygup_icon(ctx, "");
         return Image::new((texture.id(), Vec2::splat(24.0)));
     }
-    let key = Id::new("filter icons");
+    atlas_icon(ctx, "filter icons", include_bytes!("../assets/filter-icons.png"), 384, 48., icon_index(name).unwrap_or(3))
+}
+
+fn icon_index(name: &str) -> Option<usize> {
+    include_str!("../assets/filter-icons.txt").lines().position(|title| title.eq_ignore_ascii_case(name))
+}
+
+pub fn hero_portrait(ctx: &Context, name: &str) -> eframe::egui::Image<'static> {
+    if let Some(i @ 4..=53) = icon_index(name) {
+        atlas_icon(ctx, "lookup portraits", include_bytes!("../assets/lookup-portraits.webp"), 1024, 128., i - 4)
+    } else {
+        filter_icon(ctx, name)
+    }
+}
+
+fn atlas_icon(ctx: &Context, label: &'static str, bytes: &[u8], size: u32, tile: f32, i: usize) -> eframe::egui::Image<'static> {
+    use eframe::egui::{Id, Image, Rect, Vec2, pos2};
+    let key = Id::new(label);
     let cached = ctx.data(|d| d.get_temp::<TextureHandle>(key));
     let texture = cached.unwrap_or_else(|| {
-        let image = decode(include_bytes!("../assets/filter-icons.png"), 384)
-            .expect("Invalid bundled filter icons");
-        let texture = ctx.load_texture("filter icons", image, TextureOptions::LINEAR);
+        let image = decode(bytes, size).expect("Invalid bundled icons");
+        let texture = ctx.load_texture(label, image, TextureOptions::LINEAR);
         ctx.data_mut(|d| d.insert_temp(key, texture.clone()));
         texture
     });
-    let i = include_str!("../assets/filter-icons.txt")
-        .lines()
-        .position(|title| title.eq_ignore_ascii_case(name))
-        .unwrap_or(3); // Deadlock emblem for a new hero
-    let cell = Vec2::splat(48.0) / texture.size_vec2();
+    let cell = Vec2::splat(tile) / texture.size_vec2();
     let uv = Rect::from_min_size(pos2((i % 8) as f32 * cell.x, (i / 8) as f32 * cell.y), cell);
     Image::new((texture.id(), Vec2::splat(24.0))).uv(uv)
 }
@@ -58,6 +63,8 @@ pub enum Preview {
     Ready(TextureHandle),
     Unavailable,
 }
+
+pub(crate) const MODPACK_COVER_SIZE: u32 = 256;
 
 enum ImageState {
     Loading(Receiver<Option<ColorImage>>),
@@ -74,18 +81,38 @@ struct Entry {
 pub struct Previews {
     entries: HashMap<(String, u32), Entry>,
     fallback: Option<TextureHandle>,
-    crygup: Option<TextureHandle>,
+}
+
+const ICONS: &[(&str, &[u8])] = &[
+        ("build_tools", include_bytes!("../assets/mod-icons/build_tools.webp")),
+        ("chat_tools", include_bytes!("../assets/mod-icons/chat_tools.webp")),
+        ("config_editor", include_bytes!("../assets/mod-icons/config_editor.webp")),
+        ("discord_status", include_bytes!("../assets/mod-icons/discord_status.webp")),
+        ("lane_preference", include_bytes!("../assets/mod-icons/lane_preference.webp")),
+        ("midboss", include_bytes!("../assets/mod-icons/midboss.webp")),
+        ("player_favorites", include_bytes!("../assets/mod-icons/player_favorites.webp")),
+        ("stat_tracker", include_bytes!("../assets/mod-icons/stat_tracker.webp")),
+        ("vindicta_crosshair", include_bytes!("../assets/mod-icons/vindicta_crosshair.webp")),
+];
+
+pub fn has_mod_icon(id: &str) -> bool {
+    ICONS.iter().any(|(name, _)| *name == id)
+}
+
+pub fn crygup_icon(ctx: &Context, id: &str) -> TextureHandle {
+    let &(name, bytes) = ICONS.iter().find(|(name, _)| *name == id)
+        .unwrap_or(&("crygup", include_bytes!("../assets/crygup-mod-icon.png")));
+    let key = eframe::egui::Id::new(("crygup mod artwork", name));
+    if let Some(icon) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return icon;
+    }
+    let image = decode(bytes, 256).expect("Invalid bundled mod icon");
+    let icon = ctx.load_texture(name, image, TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, icon.clone()));
+    icon
 }
 
 impl Previews {
-    pub fn crygup_icon(&mut self, ctx: &Context) -> &TextureHandle {
-        self.crygup.get_or_insert_with(|| {
-            let image = decode(include_bytes!("../assets/crygup-mod-icon.png"), 184)
-                .expect("Invalid bundled crygup icon");
-            ctx.load_texture("crygup mod icon", image, TextureOptions::LINEAR)
-        })
-    }
-
     pub fn fallback(&mut self, ctx: &Context) -> TextureHandle {
         self.fallback
             .get_or_insert_with(|| {
@@ -139,6 +166,7 @@ impl Previews {
         let limit = match size {
             96 => 96,
             530 => 48,
+            MODPACK_COVER_SIZE => 24,
             _ => 8,
         };
         if self
@@ -189,7 +217,8 @@ fn fetch(url: &str, size: u32) -> Option<ColorImage> {
     // Bound disk use to 256 slots. Check the full URL digest on every hit.
     let key = Sha256::digest(url.as_bytes());
     let slot = format!("grid-{}", key[0]);
-    if size == 530
+    let cache_cover = matches!(size, 530 | MODPACK_COVER_SIZE);
+    if cache_cover
         && let Some(data) = cached(&slot, 7 * 86400)
         && let Some(image) = data
             .strip_prefix(&key[..])
@@ -200,7 +229,7 @@ fn fetch(url: &str, size: u32) -> Option<ColorImage> {
     let load = |source: &str| {
         let bytes = online::image_bytes(source).ok()?;
         let image = decode(&bytes, size)?;
-        if size == 530 && small_screenshot(source).is_none() {
+        if cache_cover && small_screenshot(source).is_none() {
             if bytes.len() <= 256 * 1024 {
                 remember(&slot, &[&key[..], &bytes].concat());
             } else {

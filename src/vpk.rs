@@ -28,6 +28,55 @@ fn token<'a>(data: &mut &'a [u8]) -> io::Result<Option<&'a [u8]>> {
     Ok((length != 0).then_some(&value[..length]))
 }
 
+#[derive(Default)]
+pub(crate) struct PreviewResources {
+    pub sounds: bool,
+    pub model: bool,
+    pub override_folders: std::collections::BTreeSet<String>,
+}
+
+/// Inspect directory entries without reading model or sound data.
+pub(crate) fn preview_resources(mut reader: impl Read) -> io::Result<PreviewResources> {
+    let mut header = [0; 12];
+    reader.read_exact(&mut header)?;
+    if header[..4] != 0x55aa1234u32.to_le_bytes() {
+        return Err(invalid("Invalid VPK signature."));
+    }
+    match u32::from_le_bytes(header[4..8].try_into().unwrap()) {
+        1 => (),
+        2 => reader.read_exact(&mut [0; 16])?,
+        _ => return Err(invalid("Unknown VPK version.")),
+    }
+    let size = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
+    if size > 64 << 20 { return Err(invalid("VPK directory too large.")); }
+    let mut tree = Vec::new();
+    reader.take(size as u64).read_to_end(&mut tree)?;
+    if tree.len() != size { return Err(invalid("Incomplete VPK directory.")); }
+    let mut data = tree.as_slice();
+    let mut found = PreviewResources::default();
+    while let Some(ext) = token(&mut data)? {
+        while let Some(folder) = token(&mut data)? {
+            let mut populated = false;
+            while token(&mut data)?.is_some() {
+                let entry = take(&mut data, 18)?;
+                if entry[16..] != [0xff, 0xff] { return Err(invalid("Invalid VPK entry.")); }
+                let preload = u16::from_le_bytes(entry[4..6].try_into().unwrap()) as usize;
+                take(&mut data, preload)?;
+                populated |= preload != 0 || entry[12..16] != [0; 4];
+            }
+            if populated {
+                found.sounds |= ext.eq_ignore_ascii_case(b"vsnd_c");
+                found.model |= ext.eq_ignore_ascii_case(b"vmdl_c");
+                if !found.model && [b"vmat_c".as_slice(), b"vtex_c", b"vnmclip_c"]
+                    .iter().any(|kind| ext.eq_ignore_ascii_case(kind)) {
+                    found.override_folders.insert(String::from_utf8_lossy(folder).to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 pub fn files(index: &Path) -> Result<Vec<(PathBuf, String)>> {
     Ok(inspect(index, |_, _, _, _| {})?.0)
 }
@@ -76,6 +125,7 @@ pub fn entries(index: &Path) -> Result<BTreeMap<String, u32>> {
 // Check the winning script during the normal launch scan. Never edit an installed package.
 #[derive(Default)]
 pub struct LaunchResources {
+    pub friends_layout: bool,
     pub cursors: BTreeMap<String, Vec<u8>>,
     tools: bool,
     gem_seen: bool,
@@ -86,6 +136,7 @@ impl LaunchResources {
     pub fn files(&mut self, index: &Path) -> Result<Vec<(PathBuf, String)>> {
         let mut cursor = false;
         let (parts, _) = inspect(index, |folder, name, ext, data| {
+            self.friends_layout |= folder.eq_ignore_ascii_case(b"panorama/layout") && name.eq_ignore_ascii_case(b"friends_list") && ext.eq_ignore_ascii_case(b"vxml_c");
             cursor |= ext.eq_ignore_ascii_case(b"bmp") && folder.eq_ignore_ascii_case(b"resource/cursors");
             if name == b"crygup_build_tools" && folder == b"panorama/scripts" && ext == b"vts_c" {
                 self.tools = true;
