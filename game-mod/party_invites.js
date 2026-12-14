@@ -3,10 +3,9 @@
     const hud = $.GetContextPanel();
     let owner = hud;
     while (owner.GetParent()) owner = owner.GetParent();
-    let sharing = false;
+    let sharedCode = "";
     let attempt = 0;
     let opener;
-    let watchedCopy;
 
     function inHideout() {
         for (let panel = hud; panel; panel = panel.GetParent()) {
@@ -27,12 +26,12 @@
     }
 
     function stopSharing() {
-        if (sharing) $.Msg("CRYGUP_PARTY {}");
-        sharing = false;
+        if (sharedCode) $.Msg("CRYGUP_PARTY {}");
+        sharedCode = "";
     }
 
     function heartbeat() {
-        if (!sharing) return;
+        if (!sharedCode) return;
         const members = owner.FindChildTraverse("PartyMembersList");
         if (!members) { stopSharing(); return; }
         const slots = members.Children().filter(slot => slot.BHasClass("PartyMember"));
@@ -42,24 +41,49 @@
     }
 
     function watchPartyCode() {
-        if (!hud.IsValid() || !inHideout()) return;
+        if (!DeadlockLocalConfig.canShareParty || !hud.IsValid() || !inHideout()) return;
         const party = popup();
         if (!party) return;
         const copy = party.FindChildTraverse("CopyButton");
-        const code = party.FindChildTraverse("CreatedPartyCodePanel");
-        if (!copy || !code || code.BHasClass("Hide") || !copy.enabled) return;
-        if (copy !== watchedCopy) {
-            watchedCopy = copy;
-            $.RegisterEventHandler("Activated", copy, function () {
-                if (!hud.IsValid() || !inHideout()) return false;
-                $.Msg("CRYGUP_PARTY_COPY");
-                sharing = true;
-                heartbeat();
-                return false;
+        const panel = party.FindChildTraverse("CreatedPartyCodePanel");
+        const code = party.FindChildTraverse("CreatedPartyCode");
+        const mask = party.FindChildTraverse("ShowHideIcon");
+        if (!copy || !panel || !code) { stopSharing(); return; }
+        const visible = copy.enabled && copy.visible && panel.visible && !panel.BHasClass("Hide");
+        const exposed = visible && code.visible && !code.BHasClass("PartyCodeHidden")
+            && !(mask && mask.BHasClass("PartyCodeHidden")) && /^[A-Z0-9]{5}$/.test(code.text) ? code.text : "";
+        if (sharedCode && sharedCode !== exposed) stopSharing();
+
+        let button = party.FindChildTraverse("CrygupDiscordShare");
+        if (!button) {
+            button = $.CreatePanel("Button", copy.GetParent(), "CrygupDiscordShare");
+            button.AddClass("SecondaryButton");
+            button.style.horizontalAlign = "right";
+            $.CreatePanel("Label", button, "");
+            button.SetPanelEvent("onactivate", function () {
+                if (!hud.IsValid() || !inHideout() || popup() !== party) return;
+                if (sharedCode) {
+                    stopSharing();
+                } else {
+                    // Recheck the mask before touching the clipboard. Never log the code.
+                    const current = watchPartyCode();
+                    if (!current || !copy.IsValid()) return;
+                    sharedCode = current;
+                    $.DispatchEvent("Activated", copy, "mouse");
+                    $.Msg("CRYGUP_PARTY_SHARE");
+                    heartbeat();
+                }
+                watchPartyCode();
             });
+            for (const part of [code, panel, mask]) {
+                if (part) $.RegisterEventHandler("StyleClassesChanged", part, () => { watchPartyCode(); });
+            }
         }
-        // Capture a newly available code once, through the game's normal Copy action.
-        if (!sharing) $.DispatchEvent("Activated", copy, "mouse");
+        button.visible = visible;
+        button.enabled = !!exposed;
+        button.GetChild(0).text = sharedCode ? "Stop Discord sharing"
+            : exposed ? "Copy & share on Discord" : "Show code to share";
+        return exposed;
     }
 
     function join() {

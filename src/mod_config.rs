@@ -1,3 +1,6 @@
+#[path = "chat_permissions.rs"]
+mod chat_permissions;
+
 use crate::{
     deadlock::{self, Mod},
     vpk::{self, Result},
@@ -14,6 +17,28 @@ use std::{
 const PREFIX: &str = "DEADLOCK_LOCAL_CONFIG ";
 pub const GAME_LOG: &str = "modded-console.log";
 const STATE_FILE: &str = "mod-settings.json";
+const CHAT_WORDS_FILE: &str = "chat-filter-words.txt";
+pub const MAX_CHAT_WORDS_CHARS: usize = 4096;
+
+pub fn chat_filter_words(root: &Path) -> Result<String> {
+    match fs::read_to_string(root.join(CHAT_WORDS_FILE)) {
+        Ok(words) if words.chars().count() <= MAX_CHAT_WORDS_CHARS => Ok(words),
+        Ok(_) => Err("The chat word list is longer than 4,096 characters.".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn save_chat_filter_words(root: &Path, words: &str) -> Result<()> {
+    if words.chars().count() > MAX_CHAT_WORDS_CHARS {
+        return Err("The chat word list is longer than 4,096 characters.".into());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    file.write_all(words.as_bytes())?;
+    file.flush()?;
+    file.persist(root.join(CHAT_WORDS_FILE))?;
+    Ok(())
+}
 const FRIEND_FAVORITES: &str = "deadlock_friend_favorites";
 const BUILD_RULE_PREFIX: &str = "DEADLOCK_BUILD_RULE ";
 
@@ -75,22 +100,36 @@ pub struct Manifest {
     #[serde(skip)]
     pub mod_index: usize,
     #[serde(skip)]
-    pub scope: Option<String>,
+    pub scope: String,
+    #[serde(default)]
+    pub quick_chat: bool,
     pub id: String,
     pub name: String,
     pub fields: Vec<Field>,
 }
 
 impl Manifest {
+    pub fn supports_quick_chat(&self) -> bool {
+        self.id == "crygup_chat_tools" && self.quick_chat
+    }
+
+    // The history count shares the toggle's row and has no separate in-game button.
+    pub fn editor_fields(&self) -> (&[Field], Option<&Field>) {
+        if self.id == "crygup_chat_tools"
+            && let Some((count, rows)) = self.fields.split_last()
+            && count.key == "history_count"
+        {
+            return (rows, Some(count));
+        }
+        (&self.fields, None)
+    }
+
     pub fn key(&self) -> &str {
-        self.scope.as_deref().unwrap_or(&self.id)
+        &self.scope
     }
 
     fn path(&self, root: &Path) -> PathBuf {
-        match &self.scope {
-            Some(folder) => root.join(folder).join("profile-settings.json"),
-            None => config_path(root, &self.id),
-        }
+        root.join(&self.scope).join("profile-settings.json")
     }
 }
 
@@ -107,10 +146,54 @@ pub struct Field {
 }
 
 impl Field {
+    pub fn checkbox_group(&self) -> Option<&str> {
+        if self.control.is_some() || self.choices != ["Off", "On"] {
+            return None;
+        }
+        self.spec.get("group")?.as_str().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    pub fn option_label(&self) -> &str {
+        self.spec.get("option").and_then(|v| v.as_str()).map(str::trim)
+            .filter(|s| !s.is_empty()).unwrap_or(&self.label)
+    }
+
+    pub fn disabled_reason<'a>(&'a self, item: &Manifest, state: &Store) -> Option<&'a str> {
+        if let Some(reason) = self.spec.get("disabled_reason").and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(reason);
+        }
+        let dependency = self.spec.get("requires")?.as_str()?;
+        let enabled = item.fields.iter().find(|f| f.key == dependency)
+            .is_some_and(|f| state.choice(item.key(), f) == 1);
+        (!enabled).then(|| self.spec.get("requires_reason").and_then(|v| v.as_str())
+            .unwrap_or("Enable the required setting first."))
+    }
+
+    pub fn matches_filter(&self, filter: &str) -> bool {
+        if filter.is_empty() || self.label.to_lowercase().contains(filter) {
+            return true;
+        }
+        self.checkbox_group().is_some_and(|group| {
+            let text = format!("{group} {} {}", self.option_label(), self.label).to_lowercase();
+            filter.split_whitespace().all(|word| text.contains(word))
+        })
+    }
+
     pub fn count(&self) -> usize {
         self.control
             .as_ref()
             .map_or(self.choices.len(), |c| c.steps + 2)
+    }
+
+    fn saved_choice(&self, index: usize) -> Option<usize> {
+        if index < self.count() {
+            return Some(index);
+        }
+        self.spec.get("legacy_choices")?.get(index.to_string())?.as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|&value| value < self.count())
     }
 
     fn initial(&self) -> usize {
@@ -164,6 +247,8 @@ impl Field {
 #[derive(Default, Deserialize, Serialize)]
 pub struct Store {
     revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quick_chat: Vec<crate::quick_chat::Phrase>,
     #[serde(default)]
     build_rules: BuildRules,
     #[serde(default)]
@@ -204,6 +289,7 @@ pub fn manifests(root: &Path, mods: &[Mod]) -> Result<Vec<Manifest>> {
 }
 
 pub fn manifest(root: &Path, item: &Mod) -> Result<Option<Manifest>> {
+    if !item.available() { return Ok(None); }
     let index = deadlock::mod_folder(root, item)?.join("pak_dir.vpk");
     let (data, community) = vpk::config_sources(&index)?;
     let Some(data) = data else {
@@ -214,7 +300,22 @@ pub fn manifest(root: &Path, item: &Mod) -> Result<Option<Manifest>> {
     };
     let mut manifest: Manifest = serde_json::from_slice(&data)
         .map_err(|error| format!("{} has invalid settings. {error}", item.name))?;
+    if manifest.id == "crygup_stat_tracker" { return Ok(None); }
     let mut budget = 16384;
+    if manifest.id == "crygup_chat_tools" {
+        manifest.fields.retain(|f| f.key != "mute_enemy_pings");
+        // Older clients ignore this nested control. Use the normal choice
+        // storage so the count follows the profile through export and sync.
+        if let Some(spec) = manifest.fields.iter_mut().find(|f| f.key == "history")
+            .and_then(|f| f.spec.remove("message_count"))
+        {
+            let count: Field = serde_json::from_value(spec)?;
+            if count.key != "history_count" || count.spec.get("requires").and_then(|v| v.as_str()) != Some("history") {
+                return Err("Invalid chat history count setting.".into());
+            }
+            manifest.fields.push(count);
+        }
+    }
     for f in &mut manifest.fields {
         f.expand(&mut budget)?;
     }
@@ -231,9 +332,7 @@ pub fn manifest(root: &Path, item: &Mod) -> Result<Option<Manifest>> {
     {
         return Err(format!("{} has an invalid settings manifest.", item.name).into());
     }
-    if index.with_file_name("profile-settings.json").is_file() {
-        manifest.scope = Some(item.folder.clone());
-    }
+    manifest.scope = item.folder.clone();
     Ok(Some(manifest))
 }
 
@@ -254,13 +353,21 @@ impl Store {
             let Ok(text) = std::str::from_utf8(&line) else {
                 continue;
             };
-            if let Some((_, change)) = text.split_once(BUILD_RULE_PREFIX)
+            let Some(message) = crate::presence::panorama_message(text) else {
+                continue;
+            };
+            if let Some(json) = message.strip_prefix("LACRIMA_QUICK_CHAT ")
+                && state.launch_scopes.contains_key("crygup_chat_tools")
+            {
+                crate::quick_chat::apply(&mut state.quick_chat, state.revision, json);
+            } else if let Some(change) = message.strip_prefix(BUILD_RULE_PREFIX)
                 && let Ok(change) = serde_json::from_str::<BuildRuleChange>(change)
                 && Some(change.revision) == state.build_session
             {
                 state.build_rules.apply(change.rule);
-            } else if let Some((_, change)) = text.split_once(PREFIX)
+            } else if let Some(change) = message.strip_prefix(PREFIX)
                 && let Ok(change) = serde_json::from_str::<GameChange>(change)
+                && change.id != "crygup_stat_tracker"
                 && change.revision == state.revision
             {
                 let key = state
@@ -288,7 +395,7 @@ impl Store {
             .get(id)
             .and_then(|items| items.get(&field.key))
             .copied()
-            .filter(|&index| index < field.count())
+            .and_then(|index| field.saved_choice(index))
             .unwrap_or_else(|| field.initial())
     }
 
@@ -300,10 +407,25 @@ impl Store {
 
     fn apply_file(&mut self, root: &Path, item: &Manifest) -> Result<()> {
         let path = item.path(root);
-        let file = match File::open(&path) {
+        // Seed an older install from its shared settings, including pending game edits.
+        // Writes and future game sessions always use this install's own folder.
+        if !path.try_exists()? && !self.values.contains_key(item.key())
+            && !item.id.starts_with("community:")
+        {
+            self.load_file(&config_path(root, &item.id), &item.id, &item.name)?;
+            if let Some(values) = self.values.get(&item.id).cloned() {
+                self.values.insert(item.key().to_owned(), values);
+            }
+            return Ok(());
+        }
+        self.load_file(&path, item.key(), &item.name)
+    }
+
+    fn load_file(&mut self, path: &Path, key: &str, name: &str) -> Result<()> {
+        let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.files.remove(item.key());
+                self.files.remove(key);
                 return Ok(());
             }
             Err(error) => return Err(error.into()),
@@ -311,14 +433,13 @@ impl Store {
         let config = ConfigFile {
             modified: file.metadata()?.modified()?,
             values: serde_json::from_reader(file)
-                .map_err(|error| format!("Could not read {} config. {error}", item.name))?,
+                .map_err(|error| format!("Could not read {name} config. {error}"))?,
         };
         // A file edited since launch takes precedence over changes from that game session.
-        if self.files.get(item.key()) != Some(&config) {
-            self.values
-                .insert(item.key().to_owned(), config.values.clone());
+        if self.files.get(key) != Some(&config) {
+            self.values.insert(key.to_owned(), config.values.clone());
         }
-        self.files.insert(item.key().to_owned(), config);
+        self.files.insert(key.to_owned(), config);
         Ok(())
     }
 
@@ -398,15 +519,36 @@ fn config_path(root: &Path, id: &str) -> PathBuf {
     folder.join("settings.json")
 }
 
-pub fn stage(root: &Path, addons: &Path, enabled: &[Mod]) -> Result<()> {
+/// Returns whether the enabled Chat Tools mod requests silent chat notifications.
+pub struct StagedChat {
+    pub muted: bool,
+    pub quick_chat: bool,
+}
+
+pub fn stage(root: &Path, addons: &Path, enabled: &[Mod], tracker: Option<&str>, autoexec: &crate::deadlock::Autoexec) -> Result<StagedChat> {
     let manifests = manifests(root, enabled)?;
     let mut state = Store::load(root)?;
     for item in &manifests {
         state.apply_file(root, item)?;
     }
+    let mut chat_words = String::new();
+    if let Some(item) = manifests.iter().find(|item| item.id == "crygup_chat_tools") {
+        if item.fields.iter().any(|field| field.key == "censor_mode") {
+            chat_words = chat_filter_words(root)?;
+        }
+        // Current packages use each player's mute button. Older packages still need
+        // the launch-time voice permission. Pings use native launch permissions.
+        chat_permissions::stage(addons, |key| {
+            item.fields.iter().any(|field| {
+                field.key == key
+                    && field.spec.get("player_mute").and_then(|v| v.as_bool()) != Some(true)
+                    && state.choice(item.key(), field) == 1
+            })
+        })?;
+    }
     state.launch_scopes = manifests
         .iter()
-        .filter_map(|m| Some((m.id.clone(), m.scope.clone()?)))
+        .map(|m| (m.id.clone(), m.scope.clone()))
         .collect();
     state.build_session = Some(state.revision + 1);
     state.save(root)?;
@@ -422,7 +564,7 @@ pub fn stage(root: &Path, addons: &Path, enabled: &[Mod]) -> Result<()> {
     let launch_mods = manifests.iter().filter(|m| !m.fields.is_empty() && m.fields[0].control.is_none()).map(|item| {
         let values = item.fields.iter().map(|field| (&field.key, state.choice(item.key(), field)))
             .collect::<BTreeMap<_, _>>();
-        serde_json::json!({ "id": item.id, "name": item.name, "fields": item.fields, "values": values })
+        serde_json::json!({ "id": item.id, "name": item.name, "fields": item.editor_fields().0, "values": values })
     }).collect::<Vec<_>>();
     let friend_favorites = state
         .values
@@ -432,13 +574,17 @@ pub fn stage(root: &Path, addons: &Path, enabled: &[Mod]) -> Result<()> {
         .filter(|(id, value)| **value == 1 && id.parse::<u32>().is_ok_and(|id| id != 0))
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
+    let quick_chat = manifests.iter().any(Manifest::supports_quick_chat);
     let script = format!(
-        "var DeadlockLocalConfig = {};\n{}",
+        "var DeadlockLocalConfig = {};\n{}\n{}",
         serde_json::json!({
             "revision": state.revision, "mods": launch_mods, "friendFavorites": friend_favorites,
-            "buildTools": state.build_rules
+            "tracker": tracker, "buildTools": state.build_rules, "chatFilterWords": chat_words,
+            "quickChat": quick_chat.then_some(&state.quick_chat),
+            "quickChatBindings": quick_chat.then(|| crate::quick_chat::bindings(autoexec)).flatten()
         }),
-        include_str!("../game-mod/session.js")
+        include_str!("../game-mod/session.js"),
+        if tracker.is_some() { include_str!("../game-mod/tracking_friends.js") } else { "" }
     );
 
     let mut resource = include_bytes!("../assets/panorama-config-template.bin").to_vec();
@@ -456,7 +602,13 @@ pub fn stage(root: &Path, addons: &Path, enabled: &[Mod]) -> Result<()> {
     let key = b"vts_c\0panorama/scripts\0deadlock_local_config\0";
     let package = vpk::single_resource(key, &resource);
     fs::write(addons.join("pak02_dir.vpk"), package)?;
-    Ok(())
+    let muted = manifests.iter().any(|item| {
+        item.id == "crygup_chat_tools"
+            && item.fields.iter().any(|field| {
+                field.key == "mute_sound" && state.choice(item.key(), field) == 1
+            })
+    });
+    Ok(StagedChat { muted, quick_chat })
 }
 
 pub fn export_choices(root: &Path, item: &Mod) -> Result<Option<Choices>> {
@@ -483,8 +635,8 @@ pub fn import_choices(root: &Path, item: &Mod, choices: &Choices) -> Result<()> 
         .filter_map(|f| {
             choices
                 .get(&f.key)
-                .filter(|&&i| i < f.count())
-                .map(|i| (f.key.clone(), *i))
+                .and_then(|&i| f.saved_choice(i))
+                .map(|i| (f.key.clone(), i))
         })
         .collect();
     let path = deadlock::mod_folder(root, item)?.join("profile-settings.json");

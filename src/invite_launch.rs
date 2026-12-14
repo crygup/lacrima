@@ -105,6 +105,12 @@ fn helper_running(pid: u32) -> bool {
     true
 }
 
+pub(crate) fn active_steam_account() -> Option<u32> {
+    let pid = steam_state_value(w!("pid"))?;
+    if pid == 0 || deadlock::processes().ok()?.steam != Some(pid) { return None; }
+    steam_state_value(w!("ActiveUser")).filter(|&id| id != 0)
+}
+
 fn steam_state_value(name: PCWSTR) -> Option<u32> {
     let mut value = 0u32;
     let mut bytes = size_of::<u32>() as u32;

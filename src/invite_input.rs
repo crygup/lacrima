@@ -173,3 +173,18 @@ pub fn submit(pid: u32) -> io::Result<()> {
     let hwnd = window(pid, None)?;
     key_pair(|msg, key, lp| post(hwnd, pid, msg, key, lp), VK_RETURN)
 }
+
+pub(crate) fn open_chat(pid: u32, key: u16, modifier: Option<u16>) -> io::Result<()> {
+    let hwnd = window(pid, None)?;
+    let send = |msg, key, lp| post(hwnd, pid, msg, key, lp);
+    if let Some(m) = modifier {
+        let scan = unsafe { MapVirtualKeyW(u32::from(m), MAPVK_VK_TO_VSC) } & 0xff;
+        let down = (scan << 16) | 1;
+        send(WM_KEYDOWN, usize::from(m), down as LPARAM)?;
+        let result = key_pair(send, key);
+        send(WM_KEYUP, usize::from(m), (down | 0xc000_0000) as LPARAM)?;
+        result
+    } else {
+        key_pair(send, key)
+    }
+}

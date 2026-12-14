@@ -88,7 +88,7 @@ fn clean(s: &str) -> bool {
 }
 
 // A chat message can quote a script marker. Accept markers only from the script log channel.
-fn panorama_message(line: &str) -> Option<&str> {
+pub(crate) fn panorama_message(line: &str) -> Option<&str> {
     let (stamp, message) = line.trim_end().split_once("[PanoramaScript] ")?;
     (stamp.is_empty()
         || stamp
@@ -100,8 +100,9 @@ fn panorama_message(line: &str) -> Option<&str> {
 impl Status {
     fn line(&mut self, line: &str, now: i64) {
         let script = panorama_message(line);
-        if script == Some("CRYGUP_PARTY_COPY") {
-            self.shared = None;
+        // Older HUDs logged a copy on popup open. Only the dedicated Share action opts in.
+        if script == Some("CRYGUP_PARTY_SHARE") {
+            self.clear_share();
             self.copy_requested = Some(now);
         } else if let Some(json) = script.and_then(|s| s.strip_prefix("CRYGUP_PARTY ")) {
             self.party = serde_json::from_str::<Party>(json.trim())
@@ -306,13 +307,19 @@ impl Status {
     }
 }
 #[derive(Default)]
-struct LogTail {
+pub(crate) struct LogTail {
     created: Option<u64>,
     offset: u64,
     fragment: Vec<u8>,
 }
 impl LogTail {
     fn poll(&mut self, path: &Path, status: &mut Status, now: i64) -> std::io::Result<()> {
+        self.read_lines(path, |line| match line {
+            Some(line) => status.line(line, now),
+            None => *status = Status::default(),
+        })
+    }
+    pub(crate) fn read_lines(&mut self, path: &Path, mut handle: impl FnMut(Option<&str>)) -> std::io::Result<()> {
         // Source can replace the empty launch log before it starts writing HUD events.
         let mut file = File::open(path)?;
         let meta = file.metadata()?;
@@ -320,7 +327,7 @@ impl LogTail {
             self.created = Some(meta.creation_time());
             self.offset = 0;
             self.fragment.clear();
-            *status = Status::default();
+            handle(None);
         }
         file.seek(SeekFrom::Start(self.offset))?;
         let mut reader = BufReader::new(file);
@@ -337,7 +344,7 @@ impl LogTail {
             self.offset += count as u64;
             if end.is_some() {
                 if let Ok(line) = std::str::from_utf8(&self.fragment) {
-                    status.line(line, now);
+                    handle(Some(line));
                 }
                 self.fragment.clear();
             }
