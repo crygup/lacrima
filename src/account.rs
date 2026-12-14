@@ -1,5 +1,10 @@
 mod auth;
 
+pub(crate) fn forget_local_sign_in() -> bool {
+    auth::remember("")
+}
+pub(crate) use auth::{pack_request, remembered as tracking_session, submit_reference, tracker_request};
+
 use crate::{
     App, WorkUpdate,
     cloud::*,
@@ -19,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod identity;
+pub(crate) use identity::{deadlock_hours, lookup_avatar, lookup_name};
 mod sync;
 use sync::{Action, Check};
 
@@ -61,7 +67,7 @@ fn snapshot(root: &Path, l: &Library, ctx: &Context) -> Result<Snapshot, String>
     let mut profiles = vec![];
     for p in &l.profiles {
         let mut mods = vec![];
-        for m in &p.mods {
+        for m in p.mods.iter().filter(|m| m.available()) {
             let Some(o) = &m.origin else { continue };
             let choices = mod_config::export_choices(root, m)
                 .map_err(|e| format!("{}: {e}", m.name))?
@@ -117,12 +123,10 @@ enum Reply {
     Sync(Check),
     Deleted,
 }
-#[derive(Default, PartialEq)]
+#[derive(Default, PartialEq, Hash)]
 enum View {
     #[default]
     Main,
-    Review,
-    Replace,
     Delete,
 }
 #[derive(Default)]
@@ -141,10 +145,14 @@ pub struct Panel {
     focused: bool,
     error: String,
     view: View,
-    approved: bool,
     attempted: Option<i64>,
 }
 impl Panel {
+    pub(crate) fn tracking_account(&self) -> Option<u32> {
+        if self.token.is_empty() { return None; }
+        let steam = self.check.as_ref()?.info.steam.parse::<u64>().ok()?;
+        u32::try_from(steam.checked_sub(76561197960265728)?).ok().filter(|&id| id != 0)
+    }
     fn sign_in(&mut self, ctx: &Context) {
         let (tx, rx) = mpsc::channel();
         self.open = true;
@@ -259,7 +267,6 @@ impl Panel {
         self.pending = None;
         self.cancel = None;
         self.view = View::Main;
-        self.approved = false;
         self.refresh = Some(Instant::now());
         match reply {
             Ok(Reply::Login(token)) => {
@@ -271,6 +278,11 @@ impl Panel {
             }
             Ok(Reply::Deleted) => self.logout(),
             Ok(Reply::Sync(check)) => {
+                if self.check.as_ref().is_some_and(|c| c.info.steam != check.info.steam) {
+                    self.user = None;
+                    self.photo_job = None;
+                    self.check = None;
+                }
                 if check.action != Action::Current
                     && !check.automatic
                     && (!self.paused()
@@ -326,54 +338,79 @@ impl Panel {
     }
 }
 
-fn summary(ui: &mut egui::Ui, title: &str, profiles: usize, mods: usize, bookmarks: usize) {
-    ui.label(title);
-    ui.weak(format!(
-        "{profiles} profiles  ·  {mods} online mods  ·  {bookmarks} bookmarks"
-    ));
+enum CopyChoice {
+    Device,
+    Cloud,
 }
-fn review(ui: &mut egui::Ui, s: &Snapshot, l: &Library, approved: &mut bool) -> bool {
-    let mut commands = false;
-    ui.label("Use the account profiles and settings here. Missing mods download from their sources. Local mods stay on this device.");
-    let h = (ui.ctx().content_rect().height() - 290.).clamp(90., 480.);
-    ui.set_max_height(ui.min_rect().height() + h + 100.);
-    egui::ScrollArea::vertical().max_height(h).show(ui, |ui| {
-        for p in &s.profiles {
-            ui.separator();
-            ui.strong(&p.name);
-            if sync::requires_review(p, l) {
-                commands = true;
-                let a = p.autoexec.as_ref().unwrap();
-                ui.label(if !a.enabled {
-                    "Autoexec is off"
-                } else if a.vanilla {
-                    "Autoexec runs on modded and vanilla launches"
-                } else {
-                    "Autoexec runs on modded launches"
+
+fn copy_card(
+    ui: &mut egui::Ui, name: &str, detail: &str, counts: [usize; 3], button: &str, enabled: bool,
+) -> egui::Response {
+    let p = crate::colors(ui);
+    let frame = egui::Frame::new().fill(p.base).corner_radius(6)
+        .stroke(egui::Stroke::new(1.0_f32, p.line)).inner_margin(14);
+    let width = ui.available_width() - frame.total_margin().sum().x;
+    frame.show(ui, |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 4.;
+        ui.label(crate::title(name, 20.));
+        ui.add(egui::Label::new(egui::RichText::new(detail).size(13.).color(p.muted)).truncate())
+            .on_hover_text(detail);
+        ui.add_space(5.);
+        for (label, count) in ["Profiles", "Online mods", "Bookmarks"].into_iter().zip(counts) {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.strong(count.to_string());
                 });
-                ui.add(egui::Label::new(egui::RichText::new(&a.commands).monospace()).wrap());
-            }
-            for m in &p.mods {
-                ui.weak(format!(
-                    "{}  ·  {}{}",
-                    m.link.name,
-                    m.link.site.label(),
-                    if m.enabled { "" } else { "  ·  Disabled" }
-                ));
-            }
+            });
         }
-    });
-    if commands {
-        ui.checkbox(approved, "I reviewed and trust these Autoexec commands.");
+        ui.add_space(7.);
+        let button = crate::ui_button(ui, button).min_size(egui::vec2(ui.available_width(), 32.));
+        ui.add_enabled(enabled, button)
+    }).inner
+}
+
+fn choose_copy(ui: &mut egui::Ui, l: &Library, check: &Check, busy: bool, game: bool) -> Option<CopyChoice> {
+    let account = check.info.backup.data.as_ref();
+    ui.label(crate::title(if account.is_some() { "Choose a copy to sync" } else { "Set up sync" }, 23.));
+    let status = match check.action {
+        Action::Conflict => "Both copies have changed.",
+        Action::Incoming => "Another device updated the cloud copy.",
+        Action::Deleted => "The cloud copy was deleted.",
+        _ => "",
+    };
+    if !status.is_empty() { ui.weak(status); }
+    ui.add_space(2.);
+    let device = |ui: &mut egui::Ui| {
+        let mods = l.profiles.iter().flat_map(|p| &p.mods).filter(|m| m.origin.is_some()).count();
+        copy_card(ui, "This device", &format!("Active profile · {}", l.profile().name),
+            [l.profiles.len(), mods, l.bookmarks.len()], "Use this device", !busy)
+            .clicked().then_some(CopyChoice::Device)
+    };
+    let Some(s) = account else { return device(ui) };
+    let cloud = |ui: &mut egui::Ui| {
+        let date = chrono::DateTime::from_timestamp(check.info.saved, 0)
+            .filter(|_| check.info.saved > 0)
+            .map(|d| d.format("Saved %b %-d, %Y · %H:%M UTC").to_string()).unwrap_or_default();
+        let button = copy_card(ui, "Cloud copy", &date,
+            [s.profiles.len(), s.profiles.iter().map(|p| p.mods.len()).sum(), s.bookmarks.len()],
+            "Use cloud copy", !busy && !game);
+        if game { ui.weak("Close Deadlock to use the cloud copy."); }
+        button.clicked().then_some(CopyChoice::Cloud)
+    };
+    if ui.available_width() >= 480. {
+        ui.columns(2, |cols| device(&mut cols[0]).or(cloud(&mut cols[1])))
+    } else {
+        device(ui).or(cloud(ui))
     }
-    !commands || *approved
 }
 
 impl App {
     pub fn open_account(&mut self, _ctx: &Context) {
         self.account.open = true;
     }
-    fn synchronize(&mut self, ctx: &Context, confirm: Option<i64>) {
+    fn synchronize(&mut self, ctx: &Context, confirm: Option<sync::Base>) {
         let p = &mut self.account;
         let unchanged = if p.due.is_none() && !p.paused() {
             p.check.as_ref().map(|c| c.info.backup.revision)
@@ -427,120 +464,24 @@ impl App {
             && p.view == View::Main
             && (p.open || ctx.memory(|m| m.top_modal_layer().is_none()))
         {
-            let info = check.info.clone();
-            self.apply_account(ctx, info, false);
+            let check = check.clone();
+            self.apply_account(ctx, check);
             return;
         }
         if !p.open {
             return;
         }
-        let mut apply = None;
-        let mut overwrite = None;
-        let modal=crate::profile_modal(ctx,"steam account").show(ctx,|ui|{
-            crate::profile_modal_size(ui);
-            ui.horizontal(|ui|{
-                if let Some(photo)=p.photo(){ui.add(egui::Image::new((photo,egui::Vec2::splat(42.))).corner_radius(21));}
-                ui.allocate_ui_with_layout(egui::vec2(ui.available_width()-50.,34.),egui::Layout::left_to_right(egui::Align::Center),|ui|{
-                    ui.add(egui::Label::new(egui::RichText::new(if p.token.is_empty(){"Steam account"}else{p.label()}).heading()).truncate());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                    if ui.button("×").on_hover_text("Close").clicked(){p.open=false;}
-                });
-            });
-            if p.pending.is_some(){
-                ui.horizontal(|ui|{ui.spinner();ui.label(if p.cancel.is_some(){"Finish signing in on Steam in your browser."}else{"Syncing your account"});});
-                return
-            }
-            if !p.error.is_empty(){ui.label(&p.error);}
-            if p.token.is_empty(){
-                ui.label("Sign in to sync profiles, online mods, bookmarks, settings and Autoexec.");
-                if ui.add(crate::ui_button(ui,"Sign in with Steam")).clicked(){
-                    p.sign_in(ctx);
-                }
-                return
-            }
-            let mut can_delete=false;
-            if let Some(check)=&p.check{
-                let info=&check.info;
-                let revision=info.backup.revision;
-                let data=info.backup.data.as_ref();
-                can_delete=data.is_some();
-                match p.view {
-                    View::Main=>{
-                        if check.action!=Action::Current{
-                            ui.label(match check.action{
-                                Action::Conflict=>"Both devices changed. Sync is paused. Which copy do you want to keep?",
-                                Action::Incoming=>"Your account has changes from another device. Review them before applying.",
-                                Action::Deleted=>"The account copy was removed. Sync is paused.",
-                                _=>"This device and your account have different copies. Which one do you want to keep?"
-                            });
-                            let l=&self.library;
-                            summary(ui,"This device",l.profiles.len(),l.profiles.iter().flat_map(|p|&p.mods).filter(|m|m.origin.is_some()).count(),l.bookmarks.len());
-                            if let Some(s)=data{
-                                let time=chrono::DateTime::from_timestamp(info.saved,0).map(|d|d.format("%b %d at %H:%M UTC").to_string()).unwrap_or_default();
-                                summary(ui,&format!("Account  ·  {time}"),s.profiles.len(),s.profiles.iter().map(|p|p.mods.len()).sum(),s.bookmarks.len());
-                            }
-                            ui.horizontal_wrapped(|ui|{
-                                if data.is_some() && ui.add_enabled(!busy,crate::ui_button(ui,"Review account copy")).clicked(){p.view=View::Review;}
-                                if ui.add_enabled(!busy,egui::Button::new("Use this device")).clicked(){p.view=View::Replace;}
-                            });
-                        }
-                    }
-                    View::Review=>{
-                        let Some(s)=data else{return};
-                        let ready=review(ui,s,&self.library,&mut p.approved);
-                        if game{ui.weak("Close Deadlock before applying these changes.");}
-                        ui.horizontal(|ui|{
-                            if ui.button("Back").clicked(){p.view=View::Main;p.approved=false;}
-                            if ui.add_enabled(ready&&!busy&&!game,crate::ui_button(ui,"Use account copy")).clicked(){
-                                apply=Some((info.clone(),p.approved));
-                                p.open=false;
-                            }
-                        });
-                        return
-                    }
-                    View::Replace|View::Delete=>{
-                        let delete=p.view==View::Delete;
-                        ui.label(if delete{"Delete all profiles, Autoexec commands, bookmarks and settings saved on lacrima.crygup.com? This signs you out here. Your Steam account and local files stay in place."}else{"Use this device’s profiles and settings on your account? This replaces the account copy."});
-                        ui.horizontal(|ui|{
-                            if ui.button("Back").clicked(){p.view=View::Main;}
-                            if ui.add_enabled(!busy,crate::ui_button(ui,if delete{"Delete and sign out"}else{"Replace account copy"})).clicked(){
-                                if delete {
-                                    p.run(ctx,move|token|{
-                                        let body=serde_json::to_string(&Save{revision,data:None}).unwrap();
-                                        auth::request::<Account>("PUT","data",&token,Some(body)).map(|_|Reply::Deleted)
-                                    });
-                                }else{overwrite=Some(revision);}
-                            }
-                        });
-                        return
-                    }
-                }
-            }
-            ui.separator();
-            ui.horizontal_wrapped(|ui|{
-                if ui.button("Refresh").clicked(){p.refresh();}
-                if ui.button("Sign out").clicked(){p.logout();return}
-                if can_delete && ui.button("Delete cloud data").clicked(){p.view=View::Delete;}
-            });
-        });
-        if modal.should_close() || !p.open {
-            p.open = false;
-            if p.cancel.take().is_some() {
-                p.pending = None;
-            }
-            p.view = View::Main;
-            p.approved = false;
-        }
-        if let Some((info, approved)) = apply {
-            self.apply_account(ctx, info, approved);
+        let (apply, overwrite) = p.dialog(ctx, &self.library, busy, game);
+        if let Some(check) = apply {
+            self.apply_account(ctx, check);
         } else if overwrite.is_some() {
             self.synchronize(ctx, overwrite);
         }
     }
-    fn apply_account(&mut self, ctx: &Context, info: Account, approved: bool) {
+    fn apply_account(&mut self, ctx: &Context, check: Check) {
         let p = &mut self.account;
-        p.attempted = Some(info.backup.revision);
+        p.open = false;
+        p.attempted = Some(check.info.backup.revision);
         p.due = Some(Instant::now());
         p.view = View::Main;
         let (root, l, c, token) = (
@@ -556,8 +497,130 @@ impl App {
             .cloned()
             .map(Preset::Community)
             .collect();
-        self.start(ctx, move || {
-            sync::apply(&root, l, &info, presets, &c, approved, Some(&token))
+        self.start_transfer(ctx, move |progress| {
+            sync::apply(&root, l, &check, presets, &c, &token, &progress)
         });
+    }
+}
+
+impl Panel {
+    fn dialog(&mut self, ctx: &Context, library: &Library, busy: bool, game: bool)
+        -> (Option<Check>, Option<sync::Base>)
+    {
+        let mut apply = None;
+        let mut overwrite = None;
+        let modal = crate::profile_modal(ctx, "steam account").show(ctx, |ui| {
+            crate::profile_modal_size(ui);
+            ui.set_width((ctx.content_rect().width() - 72.).clamp(160., 560.));
+            ui.set_max_height((ctx.content_rect().height() - 64.).max(100.));
+            ui.spacing_mut().item_spacing.y = 8.;
+            let p = crate::colors(ui);
+            ui.horizontal(|ui| {
+                if let Some(photo) = self.photo() {
+                    ui.add(egui::Image::new((photo, egui::Vec2::splat(44.))).corner_radius(22));
+                }
+                let width = (ui.available_width() - 46.).max(40.);
+                ui.allocate_ui_with_layout(egui::vec2(width, 44.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing.y = 1.;
+                        let name = self.user.as_ref().filter(|_| !self.token.is_empty());
+                        if name.is_some() {
+                            ui.label(egui::RichText::new("Steam account").size(13.).color(p.muted));
+                        }
+                        let title = name.map_or("Steam account", |u| &u.name);
+                        ui.add(egui::Label::new(crate::title(title, 23.)).truncate()).on_hover_text(title);
+                    });
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("×").on_hover_text("Close").clicked() {
+                        self.open = false;
+                    }
+                });
+            });
+            ui.separator();
+            let footer = self.pending.is_none() && !self.token.is_empty() && self.view == View::Main;
+            let footer_space = if footer {
+                if ui.available_width() < 360. { 84. } else { 48. }
+            } else { 0. };
+            crate::scroll::show(egui::ScrollArea::vertical().id_salt(("account content", &self.view))
+                .auto_shrink([false, true])
+                .max_height((ui.available_height() - footer_space).max(60.))
+                , ui, |ui| {
+                    if self.pending.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(if self.cancel.is_some() { "Finish signing in on Steam in your browser." } else { "Syncing your account" });
+                        });
+                        return;
+                    }
+                    if !self.error.is_empty() {
+                        ui.colored_label(p.error, &self.error);
+                    }
+                    if self.token.is_empty() {
+                        ui.label("Sign in to sync profiles, online mods, bookmarks, settings and Autoexec.");
+                        if ui.add(crate::primary(ui, "Sign in with Steam")).clicked() {
+                            self.sign_in(ctx);
+                        }
+                        return;
+                    }
+                    if let Some(check) = &self.check {
+                        match self.view {
+                            View::Main => {
+                                if check.action != Action::Current
+                                    && let Some(choice) = choose_copy(ui, library, check, busy, game)
+                                {
+                                    match choice {
+                                        CopyChoice::Device => overwrite = Some(check.copies.clone()),
+                                        CopyChoice::Cloud => apply = Some(check.clone()),
+                                    }
+                                    self.open = false;
+                                }
+                            }
+                            View::Delete => {
+                                let revision = check.info.backup.revision;
+                                ui.label(crate::title("Delete cloud data?", 23.));
+                                ui.label("Deleting the cloud copy signs you out. Your local files stay on this device.");
+                                ui.horizontal_wrapped(|ui| {
+                                    if crate::navigation::back_link(ui, "Back") { self.view = View::Main; }
+                                    if ui.add_enabled(!busy, crate::ui_button(ui, "Delete and sign out")).clicked() {
+                                        self.run(ctx, move |token| {
+                                            let body = serde_json::to_string(&Save { revision, data: None }).unwrap();
+                                            auth::request::<Account>("PUT", "data", &token, Some(body)).map(|_| Reply::Deleted)
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                    }
+                });
+            if footer {
+                let can_delete = self.check.as_ref().is_some_and(|c| c.info.backup.data.is_some());
+                if self.paused() || !self.error.is_empty() { ui.separator(); }
+                let wide = ui.available_width() >= 360.;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Refresh").clicked() { self.refresh(); }
+                    if ui.button("Sign out").clicked() { self.logout(); return; }
+                    if can_delete {
+                        let mut delete = |ui: &mut egui::Ui| {
+                            if ui.button(egui::RichText::new("Delete cloud data").color(p.error)).clicked() {
+                                self.view = View::Delete;
+                            }
+                        };
+                        if wide {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), delete);
+                        } else { delete(ui); }
+                    }
+                });
+            }
+        });
+        if modal.should_close() || !self.open {
+            self.open = false;
+            if self.cancel.take().is_some() {
+                self.pending = None;
+            }
+            self.view = View::Main;
+        }
+        (apply, overwrite)
     }
 }

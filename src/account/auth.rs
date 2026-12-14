@@ -56,6 +56,65 @@ pub fn request<T: serde::de::DeserializeOwned>(
     token: &str,
     body: Option<String>,
 ) -> Result<T, String> {
+    request_url(method, &format!("{URL}{path}"), token, body)
+}
+
+pub(crate) fn submit_reference(body: String) -> Result<serde_json::Value, String> {
+    tracker_request("reference", body)
+}
+
+pub(crate) fn tracker_request(route: &str, body: String) -> Result<serde_json::Value, String> {
+    if !matches!(route, "reference" | "privacy" | "lookup") {
+        return Err("Unknown stats request.".into());
+    }
+    let token = remembered();
+    if token.is_empty() { return Err(EXPIRED.into()); }
+    const APP: &str = "https://lacrima.crygup.com/api/app/stats";
+    struct Grant { session: [u8; 32], value: String, refresh: Instant }
+    static GRANT: std::sync::Mutex<Option<Grant>> = std::sync::Mutex::new(None);
+    let session: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    for attempt in 0..2 {
+        let grant = {
+            let mut entry = GRANT.lock().map_err(|_| "Could not open the stats session.")?;
+            if let Some(g) = entry.as_ref().filter(|g| g.session == session && g.refresh > Instant::now()) {
+                g.value.clone()
+            } else {
+                let data: serde_json::Value = request_url("POST", &format!("{APP}/session"), &token, Some("{}".into()))?;
+                let grant = data["grant"].as_str().filter(|g| g.len() == 72 && g.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or("Invalid stats session.")?.to_owned();
+                *entry = Some(Grant { session, value: grant.clone(), refresh: Instant::now() + Duration::from_secs(840) });
+                grant
+            }
+        };
+        let result = request_with_grant("POST", &format!("{APP}/{route}"), &token, Some(body.clone()), Some(&grant));
+        if attempt == 0 && result.as_ref().is_err_and(|err| err == RENEW_STATS) {
+            let mut entry = GRANT.lock().map_err(|_| "Could not renew the stats session.")?;
+            if entry.as_ref().is_some_and(|g| g.value == grant) { *entry = None; }
+            continue;
+        }
+        return result;
+    }
+    Err(RENEW_STATS.into())
+}
+const RENEW_STATS: &str = "Renew the Lacrima stats session.";
+
+pub(crate) fn pack_request(method: &str, path: &str, signed: bool, body: Option<String>) -> Result<serde_json::Value, String> {
+    let token = if signed { remembered() } else { String::new() };
+    if signed && token.is_empty() { return Err(EXPIRED.into()); }
+    request_url(method, &format!("https://lacrima.crygup.com/api/modpacks{path}"), &token, body)
+}
+
+fn request_url<T: serde::de::DeserializeOwned>(
+    method: &str, url: &str, token: &str, body: Option<String>,
+) -> Result<T, String> {
+    request_with_grant(method, url, token, body, None)
+}
+
+fn request_with_grant<T: serde::de::DeserializeOwned>(
+    method: &str, url: &str, token: &str, body: Option<String>, grant: Option<&str>,
+) -> Result<T, String> {
+    let packs = url.starts_with("https://lacrima.crygup.com/api/modpacks");
+    let limit = if packs { 2 * 1024 * 1024 } else { LIMIT };
     let mut config = String::new();
     if !token.is_empty() {
         if !key(token) {
@@ -63,9 +122,12 @@ pub fn request<T: serde::de::DeserializeOwned>(
         }
         config.push_str(&format!("header = \"Authorization: Bearer {token}\"\n"));
     }
+    if let Some(grant) = grant {
+        config.push_str(&format!("header = \"X-Lacrima-Stats: {grant}\"\n"));
+    }
     if let Some(body) = body {
-        if body.len() > LIMIT {
-            return Err("The saved profile list exceeds 1 MiB.".into());
+        if body.len() > limit {
+            return Err(format!("The request exceeds {} MiB.", limit / (1024 * 1024)));
         }
         config.push_str(&format!(
             "data-binary = {}\n",
@@ -93,7 +155,7 @@ pub fn request<T: serde::de::DeserializeOwned>(
             "%{http_code}",
             "-X",
             method,
-            &format!("{URL}{path}"),
+            url,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -106,8 +168,23 @@ pub fn request<T: serde::de::DeserializeOwned>(
     }
     let (data, status) = out.stdout.split_at(out.stdout.len() - 3);
     match status {
-        b"200" => serde_json::from_slice(data).map_err(|_| "Invalid account response.".into()),
+        b"200" | b"201" => serde_json::from_slice(data).map_err(|_| "Invalid account response.".into()),
         b"401" => Err(EXPIRED.into()),
+        b"412" if grant.is_some() => Err(RENEW_STATS.into()),
+        b"403" if url.contains("/api/app/stats/") => {
+            let message = serde_json::from_slice::<serde_json::Value>(data).ok();
+            if message.as_ref().and_then(|m| m["error"].as_str()) == Some("Stat tracking is paused after deletion.") {
+                Err("Stat tracking is paused after deletion.".into())
+            } else {
+                Err("This Steam account does not have access to the private tracker.".into())
+            }
+        }
+        b"409" if packs && method == "POST" && serde_json::from_slice::<serde_json::Value>(data)
+            .is_ok_and(|v| v["pack"].is_object()) =>
+            serde_json::from_slice(data).map_err(|_| "Invalid modpack response.".into()),
+        _ if packs => Err(serde_json::from_slice::<serde_json::Value>(data).ok()
+            .and_then(|v| v["error"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| format!("Modpack request failed (HTTP {}).", String::from_utf8_lossy(status)))),
         b"409" => Err(
             "Another device changed the account copy. Refresh and review it before saving.".into(),
         ),
