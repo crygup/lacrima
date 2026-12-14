@@ -1,9 +1,10 @@
 use super::*;
 use serde_json::Value;
 use std::{collections::BTreeMap, env};
+mod hideout;
 
 const DMM: &str = "dev.stormix.deadlock-mod-manager";
-pub(super) const MANAGERS: [(&str, &str); 2] = [
+pub(super) const MANAGERS: [(&str, &str); 3] = [
     (
         "Deadlock Mod Manager",
         "Select the folder with state.json or the addons folder with .dmm.json.",
@@ -12,6 +13,7 @@ pub(super) const MANAGERS: [(&str, &str); 2] = [
         "Grimoire",
         "Select the folder with profiles.json or mod-metadata.json.",
     ),
+    ("Hideout", "Select the Hideout data folder containing library.json."),
 ];
 
 fn app_dirs(name: &str) -> impl Iterator<Item = PathBuf> + '_ {
@@ -31,6 +33,8 @@ fn citadel(library: &Library) -> Option<PathBuf> {
 fn has_metadata(id: usize, p: &Path) -> bool {
     if id == 0 {
         p.join("state.json").is_file()
+    } else if id == 2 {
+        p.join("library.json").is_file()
     } else {
         [
             "profiles.json",
@@ -68,20 +72,15 @@ fn manifests(game: &Path) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn detect(library: &Library) -> [Option<PathBuf>; 2] {
-    detect_in(library, app_dirs(DMM), app_dirs("Grimoire"))
-}
-fn detect_in(
-    library: &Library,
-    mut dmm: impl Iterator<Item = PathBuf>,
-    mut grim: impl Iterator<Item = PathBuf>,
-) -> [Option<PathBuf>; 2] {
+pub(super) fn detect(library: &Library) -> [Option<PathBuf>; MANAGERS.len()] {
     [
-        dmm.find(|p| has_metadata(0, p)).or_else(|| {
+        app_dirs(DMM).find(|p| has_metadata(0, p)).or_else(|| {
             let game = citadel(library)?;
             (!manifests(&game).is_empty()).then(|| game.join("addons"))
         }),
-        grim.find(|p| has_metadata(1, p)),
+        app_dirs("Grimoire").find(|p| has_metadata(1, p)),
+        env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("gg.hideouthq.Hideout"))
+            .filter(|p| has_metadata(2, p)),
     ]
 }
 
@@ -179,6 +178,9 @@ pub(super) fn open(id: usize, path: &Path, library: &Library) -> Result<Preview>
             stores.extend(defaults.into_iter().filter(|dir| dir != &data));
         }
         dmm(&mut view, &data, game.as_deref(), &stores)?;
+    } else if id == 2 {
+        let game = game.ok_or("Set the Deadlock installation folder in Settings first.")?;
+        hideout::preview(&mut view, &data, &game)?;
     } else {
         if !has_metadata(id, &data) {
             return Err(MANAGERS[id].1.into());

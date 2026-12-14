@@ -101,7 +101,7 @@ struct Plan {
 
 #[derive(Default)]
 pub(crate) struct Preview {
-    found: Option<[Option<PathBuf>; 2]>,
+    found: Option<[Option<PathBuf>; native::MANAGERS.len()]>,
     base: PathBuf,
     plans: Vec<Plan>,
     packages: Vec<Package>,
@@ -318,6 +318,8 @@ impl Preview {
         for plan in &mut self.plans {
             plan.name = profile::unique_name(&names, &title(&plan.name));
             names.profiles.push(Profile {
+                pack_revisions: Default::default(),
+                saved_modpacks: Default::default(),
                 sounds: Default::default(),
                 name: plan.name.clone(),
                 graphics: Default::default(),
@@ -440,6 +442,8 @@ impl Preview {
         let mut buffer = vec![0u8; 256 * 1024];
         for plan in self.plans.iter().filter(|p| p.include) {
             let mut imported = Profile {
+                pack_revisions: Default::default(),
+                saved_modpacks: Default::default(),
                 sounds: Default::default(),
                 name: profile::unique_name(&next, &title(&plan.name)),
                 graphics: Default::default(),
@@ -489,7 +493,9 @@ impl Preview {
                 {
                     return Err(format!("{} changed during import.", pkg.name).into());
                 }
+                if !deadlock::available_package(pkg.origin.as_ref(), &pkg.filename) { continue; }
                 imported.mods.push(deadlock::Mod {
+                    modpacks: Vec::new(),
                     folder: dir
                         .path()
                         .file_name()
@@ -546,7 +552,7 @@ impl Source {
     }
 }
 
-fn sources(ui: &mut egui::Ui, found: &[Option<PathBuf>; 2]) -> Option<Source> {
+fn sources(ui: &mut egui::Ui, found: &[Option<PathBuf>; native::MANAGERS.len()]) -> Option<Source> {
     let mut pick = None;
     let c = crate::colors(ui);
     ui.add_space(4.);
@@ -658,9 +664,9 @@ impl App {
             let loaded = !view.base.as_os_str().is_empty();
             let mut count = 0;
             let mut bytes = 0u128;
-            egui::ScrollArea::vertical()
+            crate::scroll::show(egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 205.).max(90.))
-                .show(ui, |ui| {
+                , ui, |ui| {
                     if let Some(e) = &view.error {
                         ui.add(
                             egui::Label::new(RichText::new(e).color(crate::colors(ui).error))
@@ -726,7 +732,7 @@ impl App {
                                     for (idx, state) in &mut plan.rows {
                                         let pkg = &view.packages[*idx];
                                         ui.horizontal(|ui| {
-                                            egui::ComboBox::from_id_salt(*idx)
+                                            crate::dropdown::Dropdown::from_id_salt(*idx)
                                                 .width(98.)
                                                 .selected_text(state.label())
                                                 .show_ui(ui, |ui| {

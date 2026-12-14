@@ -10,7 +10,11 @@ pub(super) struct Draft {
     profile: usize,
     name: String,
     folders: Vec<String>,
-    order: Vec<usize>,
+    sort: RowOrder,
+}
+
+pub(crate) struct RowOrder {
+    pub(crate) order: Vec<usize>,
     offsets: Vec<f32>,
     drag: Option<(usize, f32)>, // current slot and grab offset
 }
@@ -23,6 +27,14 @@ impl Draft {
             profile: library.active,
             name: profile.name.clone(),
             folders: profile.mods.iter().map(|m| m.folder.clone()).collect(),
+            sort: RowOrder::new(count),
+        }
+    }
+}
+
+impl RowOrder {
+    pub(crate) fn new(count: usize) -> Self {
+        Self {
             order: (0..count).collect(),
             offsets: (0..count).map(|i| i as f32 * STEP).collect(),
             drag: None,
@@ -36,8 +48,15 @@ impl Draft {
         }
     }
 
-    fn rows(&mut self, ui: &mut Ui, app: &mut App) {
-        let last = self.order.len() - 1;
+    pub(crate) fn rows(
+        &mut self,
+        ui: &mut Ui,
+        removable: bool,
+        mut content: impl FnMut(&mut Ui, usize, Rect, Rect),
+    ) -> Option<usize> {
+        let last = self.order.len().checked_sub(1)?;
+        let extra = if removable { 36. } else { 0. };
+        let mut remove = None;
         let (_, list) = ui.allocate_space(vec2(ui.available_width(), last as f32 * STEP + HEIGHT));
         let row = |offset: f32| {
             Rect::from_min_size(list.min + vec2(0.0, offset), vec2(list.width(), HEIGHT))
@@ -70,7 +89,6 @@ impl Draft {
 
         let moving = self.drag.map(|(slot, _)| slot);
         let mut step_move = None;
-        let catalog = crate::online::crygup_catalog();
         let p = colors(ui);
         // Paint the grabbed row last so it follows the cursor above its neighbors.
         let easing = 1.0 - (-25.0 * dt).exp();
@@ -91,10 +109,9 @@ impl Draft {
             if !ui.is_rect_visible(rect) {
                 continue;
             }
-            let item = &app.library.profile().mods[index];
             let id = ui.id().with(index);
             let mut area = rect;
-            area.set_right(rect.right() - 84.0);
+            area.set_right(rect.right() - 84.0 - extra);
             let drag = ui
                 .interact(area, id, Sense::drag())
                 .on_hover_cursor(CursorIcon::Grab);
@@ -107,6 +124,8 @@ impl Draft {
                 p.selected
             } else if drag.hovered() {
                 p.control
+            } else if removable {
+                p.base
             } else {
                 p.panel
             };
@@ -133,33 +152,27 @@ impl Draft {
                 egui::FontId::proportional(15.0),
                 p.accent,
             );
-            let own = catalog.rows.iter().any(|r| r.installed_as(item))
-                || crate::legacy_icon(
-                    item,
-                    app.installed_manifests
-                        .get(&item.folder)
-                        .and_then(Option::as_ref),
-                );
             let icon = Rect::from_center_size(left + vec2(84.0, 0.0), vec2(38.0, 38.0));
-            app.installed_media.paint_icon(ui, item, icon, own);
             area.set_left(icon.right() + 10.0);
-            let gap = 2.0;
-            let text_height = 2.0 * ui.text_style_height(&egui::TextStyle::Body) + gap;
-            area.set_top(rect.center().y - text_height / 2.0);
-            let mut labels = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(id)
-                    .max_rect(area)
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            labels.spacing_mut().item_spacing.y = gap;
-            labels.add(egui::Label::new(&item.name).truncate().selectable(false));
-            labels.colored_label(p.muted, if item.enabled { "Enabled" } else { "Disabled" });
+            content(ui, index, icon, area);
+            if removable {
+                let mut child =
+                    ui.new_child(egui::UiBuilder::new().id_salt((id, "remove")).max_rect(
+                        Rect::from_center_size(rect.right_center() - vec2(24., 0.), vec2(30., 30.)),
+                    ));
+                if child
+                    .add_sized([30., 30.], Button::new("×"))
+                    .on_hover_text("Remove from modpack")
+                    .clicked()
+                {
+                    remove = Some(index);
+                }
+            }
             for (up, x, label, to) in [
                 (true, -60.0, "Move up", slot.saturating_sub(1)),
                 (false, -24.0, "Move down", (slot + 1).min(last)),
             ] {
-                let center = rect.right_center() + vec2(x, 0.0);
+                let center = rect.right_center() + vec2(x - extra, 0.0);
                 let mut button_ui = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt((id, up))
@@ -191,7 +204,37 @@ impl Draft {
             ui.scroll_to_rect(row(to as f32 * STEP), None);
             ui.ctx().request_repaint();
         }
+        if let Some(index) = remove {
+            self.drag = None;
+            self.order.retain(|&i| i != index);
+            for i in &mut self.order {
+                if *i > index {
+                    *i -= 1;
+                }
+            }
+            self.offsets.remove(index);
+        }
+        remove
     }
+}
+
+pub(crate) fn row_labels(
+    ui: &mut Ui,
+    mut area: Rect,
+    name: impl Into<egui::WidgetText>,
+    detail: &str,
+) {
+    let gap = 2.;
+    let text_height = 2. * ui.text_style_height(&egui::TextStyle::Body) + gap;
+    area.set_top(area.center().y - text_height / 2.);
+    let mut labels = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(area)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    labels.spacing_mut().item_spacing.y = gap;
+    labels.add(egui::Label::new(name).truncate().selectable(false));
+    labels.colored_label(colors(ui).muted, detail);
 }
 
 impl App {
@@ -241,7 +284,7 @@ impl App {
                 .iter()
                 .ne(profile.mods.iter().map(|m| &m.folder))
         {
-            self.notice = Some(("The profile changed. Reorder the mods again.".into(), true));
+            self.notice = Some(crate::Notice::new("The profile changed. Reorder the mods again.".into(), true));
             return;
         }
         let (save, cancel) = ui
@@ -261,6 +304,7 @@ impl App {
         if save {
             let mut next = self.library.clone();
             *next.mods_mut() = draft
+                .sort
                 .order
                 .iter()
                 .map(|&i| profile.mods[i].clone())
@@ -272,15 +316,34 @@ impl App {
                     self.notice = None;
                     return;
                 }
-                Err(e) => self.notice = Some((e.to_string(), true)),
+                Err(e) => self.notice = Some(crate::Notice::new(e.to_string(), true)),
             }
         }
         ui.colored_label(colors(ui).muted, "Drag a mod or use the arrows. On the next modded launch, the first enabled mod takes priority for shared files.");
         self.installed_media.update(ui.ctx());
-        egui::ScrollArea::vertical()
+        crate::scroll::show(egui::ScrollArea::vertical()
             .id_salt(("load order", draft.profile))
             .auto_shrink([false, false])
-            .show(ui, |ui| draft.rows(ui, self));
+            , ui, |ui| {
+                let catalog = crate::online::crygup_catalog();
+                draft.sort.rows(ui, false, |ui, index, icon, area| {
+                    let item = &self.library.profile().mods[index];
+                    let own = crate::installed_icon_id(
+                        item,
+                        catalog.rows.iter().find(|r| r.installed_as(item)),
+                        self.installed_manifests
+                            .get(&item.folder)
+                            .and_then(Option::as_ref),
+                    );
+                    self.installed_media.paint_icon(ui, item, icon, own);
+                    row_labels(
+                        ui,
+                        area,
+                        &item.name,
+                        if item.enabled { "Enabled" } else { "Disabled" },
+                    );
+                });
+            });
         self.reorder = Some(draft);
     }
 }

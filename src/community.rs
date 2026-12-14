@@ -102,7 +102,7 @@ pub fn widget(ui: &mut eframe::egui::Ui, f: &Field, before: usize) -> usize {
     let count = f.count() - offset;
     let mut dragging = false;
     if let Some(on) = on {
-        let (_, rect) = ui.allocate_space(vec2(44., 28.));
+        let (_, rect) = ui.allocate_space(vec2(36., 28.));
         if crate::settings::toggle(ui, rect, &f.label, n == on, vec2(36., 20.)).clicked() {
             n = 1 - n;
         }
@@ -144,7 +144,7 @@ pub fn widget(ui: &mut eframe::egui::Ui, f: &Field, before: usize) -> usize {
         }
         ui.label(label(n));
     } else {
-        egui::ComboBox::from_id_salt(&f.key)
+        crate::dropdown::Dropdown::from_id_salt(&f.key)
             .selected_text(label(n))
             .show_ui(ui, |ui| {
                 for i in 0..count {
@@ -494,8 +494,9 @@ pub fn manifest(index: &Path, item: &Mod) -> Result<Option<Manifest>> {
         return Ok(None);
     }
     Ok(Some(Manifest {
+        quick_chat: false,
         mod_index: 0,
-        scope: Some(item.folder.clone()),
+        scope: item.folder.clone(),
         id: format!("community:{}", item.folder),
         name: item.name.clone(),
         fields,

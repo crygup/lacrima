@@ -131,6 +131,10 @@ impl App {
         {
             return;
         }
+        if step == -1 && self.skin_preview.back() {
+            ctx.request_repaint();
+            return;
+        }
         if self.page == Page::SoundEditor && self.sound.navigate(step) {
             ctx.request_repaint();
             return;

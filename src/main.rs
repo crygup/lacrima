@@ -4,10 +4,15 @@ mod deadlock;
 mod discord_ipc;
 mod invite_input;
 mod invite_launch;
+mod uninstall;
+mod install;
+mod recovery;
 mod mod_config;
+mod quick_chat;
 mod community;
 mod navigation;
 mod online;
+mod transfer;
 mod online_images;
 mod online_view;
 mod party_clipboard;
@@ -19,18 +24,24 @@ mod account;
 mod wardrobe;
 mod mod_menu;
 mod bookmarks;
-#[path = "../accounts/src/model.rs"]
+#[path = "shared/model.rs"]
 mod cloud;
 mod review;
+mod dropdown;
 mod reorder;
 mod performance;
+mod scroll;
 mod settings;
+mod players;
+mod modpacks;
+mod tracking;
 mod theme;
 mod sound;
 mod updates;
 mod app_update;
 mod vpk;
 mod window;
+mod skin_preview;
 
 use deadlock::{Library, Processes, Profile};
 use eframe::egui::{
@@ -113,26 +124,59 @@ fn colors(ui: &egui::Ui) -> Palette {
 }
 
 fn palette(ctx: &Context) -> Palette {
-    if !ctx.style().visuals.dark_mode {
-        return default_colors(false);
-    }
-    ctx.data(|d| d.get_temp(egui::Id::new("dark palette")))
-        .unwrap_or_else(|| default_colors(true))
+    default_colors(ctx.style().visuals.dark_mode)
 }
 
 const MOD_ACTION_SIZE: Vec2 = Vec2::new(132.0, 28.0);
 
-fn temporary_notice(message: &str) -> bool {
-    matches!(message, "App update available." | "No app updates available.")
-        || message.starts_with("Installed ")
-        || message.starts_with("Uninstalled ")
-        || (message.starts_with("Updated ") && !message.contains('\n'))
-        || message.starts_with("Repair applied.")
-        || message.starts_with("Repair undone.")
-        || message == "Started the modded session."
+struct Notice {
+    text: String,
+    error: bool,
+    first_shown: Option<f64>,
+}
+
+impl Notice {
+    fn new(text: String, error: bool) -> Self {
+        Self { text, error, first_shown: None }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        let now = ui.input(|input| input.time);
+        let elapsed = now - *self.first_shown.get_or_insert(now);
+        let hold = 3.0;
+        let fade = 0.45;
+        if elapsed >= hold + fade {
+            return false;
+        }
+        let opacity = if elapsed < hold {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(hold - elapsed));
+            1.0
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+            ((hold + fade - elapsed) / fade) as f32
+        };
+        let color = if self.error { colors(ui).error } else { colors(ui).muted };
+        ui.add(egui::Label::new(RichText::new(&self.text).color(color.gamma_multiply(opacity))).truncate())
+            .on_hover_text(&self.text);
+        true
+    }
 }
 
 fn main() -> eframe::Result {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--quick-chat")) {
+        if let (Some(pid), Some(log)) = (
+            env::args_os().nth(2).and_then(|s| s.to_str()?.parse().ok()),
+            env::args_os().nth(3),
+        ) {
+            quick_chat::run(pid, &PathBuf::from(log));
+        }
+        return Ok(());
+    }
+    if tracking::run_if_requested() { return Ok(()); }
+    // Ignore the retired VPK's helper switch.
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--stat-tracker")) {
+        return Ok(());
+    }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--discord-status")) {
         if let (Some(pid), Some(log)) = (
             env::args().nth(2).and_then(|s| s.parse().ok()),
@@ -151,6 +195,7 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if install::run() { return Ok(()); }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png"))
         .expect("Invalid embedded app icon");
     let (restart, restarted) = mpsc::channel();
@@ -187,17 +232,24 @@ fn main() -> eframe::Result {
                 return Err("Install Deadlock through Steam before opening lacrima.".into());
             }
             let brand = load_logo(&creation.egui_ctx, include_bytes!("../assets/lacrima-wordmark.png"));
-            window::install(creation)?;
+            let native_window = window::install(creation)?;
             let mut app = App {
+                recovery: Default::default(),
+                install_retry: None,
+                native_window,
                 app_update: app_update::Updater::new(restart),
                 _lock: lock,
                 account: account::Panel::load(),
+                tracking: Default::default(),
                 wardrobe: Default::default(),
+                modpacks: modpacks::Panel::default(),
+                skin_preview: Default::default(),
                 sound: Default::default(),
                 root,
                 library,
                 steam: Some(steam),
                 brand,
+                settings_query: String::new(),
                 query: String::new(),
                 filter: Filter::All,
                 page: Page::InstalledMods,
@@ -212,6 +264,7 @@ fn main() -> eframe::Result {
                 reorder: None,
                 installed_manifests: HashMap::new(),
                 install_choices: None,
+                pack_decision: None,
                 config_mods: None,
                 config_editor: None,
                 focus_config: false,
@@ -223,8 +276,9 @@ fn main() -> eframe::Result {
                 share_dialog: None,
                 migration: None,
                 notice: None,
-                notice_time: None,
                 work: None,
+                transfer: None,
+                close_after_transfer: false,
                 status: deadlock::processes().ok(),
                 checked: Instant::now(),
             };
@@ -245,10 +299,10 @@ fn main() -> eframe::Result {
     result
 }
 
-fn style(ctx: &Context, dark: Palette) {
+fn style(ctx: &Context) {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let mut settings = (*ctx.style_of(theme)).clone();
-        let p = if theme == egui::Theme::Dark { dark } else { default_colors(false) };
+        let p = default_colors(theme == egui::Theme::Dark);
         settings.visuals = if theme == egui::Theme::Dark {
             egui::Visuals::dark()
         } else {
@@ -312,6 +366,17 @@ fn primary<'a>(ui: &egui::Ui, text: &'a str) -> Button<'a> {
     Button::new(RichText::new(text).strong().color(SIDE)).fill(colors(ui).primary)
 }
 
+fn primary_action(ui: &mut egui::Ui, label: &str, size: Vec2, enabled: bool) -> egui::Response {
+    ui.scope(|ui| {
+        let fill = colors(ui).primary;
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = fill;
+        widgets.hovered.weak_bg_fill = fill.lerp_to_gamma(egui::Color32::WHITE, 0.24);
+        widgets.active.weak_bg_fill = fill.lerp_to_gamma(crate::SIDE, 0.14);
+        ui.add_enabled(enabled, egui::Button::new(RichText::new(label).strong().color(crate::SIDE)).min_size(size))
+    }).inner
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Filter {
     All,
@@ -326,6 +391,32 @@ impl Filter {
             Self::Enabled => "Enabled",
             Self::Disabled => "Disabled",
         }
+    }
+
+    fn picker(&mut self, ui: &mut egui::Ui, width: f32) {
+        dropdown::Dropdown::from_id_salt("mod status filter")
+            .width(width)
+            .selected_text(self.label())
+            .show_ui(ui, |ui| {
+                mod_menu::menu_style(ui, false);
+                for filter in [Self::All, Self::Enabled, Self::Disabled] {
+                    let selected = *self == filter;
+                    let row = ui.add(mod_menu::row(filter.label()));
+                    row.widget_info(|| egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel, row.enabled(), selected, filter.label(),
+                    ));
+                    if selected {
+                        let center = row.rect.right_center() - egui::vec2(16., 0.);
+                        let points = [(-5., 0.), (-1.5, 3.5), (5., -4.)]
+                            .map(|(x, y)| center + egui::vec2(x, y));
+                        ui.painter().add(egui::Shape::line(points.to_vec(), Stroke::new(1.8_f32, colors(ui).accent)));
+                    }
+                    if row.clicked() {
+                        *self = filter;
+                        ui.close();
+                    }
+                }
+            });
     }
 }
 
@@ -348,12 +439,15 @@ struct ProfileName {
 }
 
 enum WorkUpdate {
+    ModLink(String),
+    Modpacks(modpacks::Reply),
     Migration(interchange::Preview),
     Incoming(profile::Incoming),
     Shared(String),
     ImportFailed(String, String),
     Done(Option<Library>, String),
     Choose(online::Download),
+    PackDecision(Box<modpacks::apply::Decision>),
 }
 
 type WorkResult = Result<WorkUpdate, String>;
@@ -361,7 +455,9 @@ type WorkResult = Result<WorkUpdate, String>;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Wardrobe,
+    Modpacks,
     SoundEditor,
+    PlayerLookup,
     Autoexec,
     Help,
     InstalledMods,
@@ -375,7 +471,9 @@ impl Page {
         match self {
             Self::InstalledMods => "Installed Mods",
             Self::Wardrobe => "Wardrobe",
+            Self::Modpacks => "Modpacks",
             Self::SoundEditor => "Sound Editor",
+            Self::PlayerLookup => "Player lookup",
             Self::OnlineMods => "Online Mods",
             Self::Settings => "Settings",
             Self::Help => "Help",
@@ -386,15 +484,22 @@ impl Page {
 }
 
 struct App {
+    recovery: recovery::Recovery,
+    install_retry: Option<(online::Listing, Option<String>)>,
+    native_window: window::NativeWindow,
+    skin_preview: skin_preview::Viewer,
     app_update: app_update::Updater,
     wardrobe: wardrobe::Wardrobe,
+    modpacks: modpacks::Panel,
     sound: sound::Editor,
     account: account::Panel,
+    tracking: tracking::Panel,
     _lock: File,
     root: PathBuf,
     library: Library,
     steam: Option<PathBuf>,
     brand: egui::TextureHandle,
+    settings_query: String,
     query: String,
     filter: Filter,
     page: Page,
@@ -409,6 +514,7 @@ struct App {
     reorder: Option<reorder::Draft>,
     installed_manifests: HashMap<String, Option<mod_config::Manifest>>,
     install_choices: Option<online::Download>,
+    pack_decision: Option<Box<modpacks::apply::Decision>>,
     config_mods: Option<Vec<mod_config::Manifest>>,
     config_editor: Option<(String, Option<mod_config::Store>)>,
     focus_config: bool,
@@ -419,9 +525,10 @@ struct App {
     delete_profile: Option<usize>,
     share_dialog: Option<ShareDialog>,
     migration: Option<interchange::Preview>,
-    notice: Option<(String, bool)>,
-    notice_time: Option<Instant>,
+    notice: Option<Notice>,
     work: Option<mpsc::Receiver<WorkResult>>,
+    transfer: Option<transfer::Progress>,
+    close_after_transfer: bool,
     status: Option<Processes>,
     checked: Instant,
 }
@@ -429,7 +536,9 @@ struct App {
 impl App {
     fn start(&mut self, ctx: &Context, task: impl FnOnce() -> WorkResult + Send + 'static) {
         let (send, receive) = mpsc::channel();
+        self.install_retry = None;
         self.work = Some(receive);
+        self.transfer = None;
         self.notice = None;
         let ctx = ctx.clone();
         thread::spawn(move || {
@@ -438,18 +547,28 @@ impl App {
         });
     }
 
+    fn start_transfer(&mut self, ctx: &Context, task: impl FnOnce(transfer::Progress) -> WorkResult + Send + 'static) {
+        let progress = transfer::Progress::interactive();
+        let worker = progress.clone();
+        self.start(ctx, move || task(worker));
+        self.transfer = Some(progress);
+    }
+
     fn download(&mut self, ctx: &Context, listing: online::Listing) {
         let root = self.root.clone();
         let library = self.library.clone();
-        self.start(ctx, move || {
-            let download = online::Download::fetch(listing, &library.profile().mods)
+        let retry = listing.clone();
+        self.start_transfer(ctx, move |progress| {
+            let download = online::Download::fetch(listing, &library.profile().mods, &progress)
                 .map_err(|error| error.to_string())?;
             if download.packages.len() == 1 {
-                install_download(root, library, download, 0)
+                install_download(root, library, download, 0, &progress)
             } else {
+                progress.installing().map_err(|e| e.to_string())?;
                 Ok(WorkUpdate::Choose(download))
             }
         });
+        self.install_retry = Some((retry,None));
     }
 
     fn choose_package(&mut self, ctx: &Context) {
@@ -460,9 +579,9 @@ impl App {
             ui.heading(&download.listing.name);
             ui.label("Choose a VPK to install.");
             let mut selected = None;
-            egui::ScrollArea::vertical()
+            crate::scroll::show(egui::ScrollArea::vertical()
                 .max_height(300.0)
-                .show(ui, |ui| {
+                , ui, |ui| {
                     for (index, package) in download.packages.iter().enumerate() {
                         if ui.button(package).clicked() {
                             selected = Some(index);
@@ -475,28 +594,32 @@ impl App {
             let root = self.root.clone();
             let library = self.library.clone();
             let download = self.install_choices.take().unwrap();
-            self.start(ctx, move || {
-                install_download(root, library, download, index)
+            let retry = download.listing.clone();
+            self.start_transfer(ctx, move |progress| {
+                install_download(root, library, download, index, &progress)
             });
+            self.install_retry = Some((retry,None));
         } else if dialog.inner.1 || dialog.should_close() {
             self.install_choices = None;
         }
     }
 
     fn import(&mut self, ctx: &Context) {
+        if let Some(paths) = rfd::FileDialog::new().add_filter("Valve packages", &["vpk"]).pick_files() {
+            self.import_files(ctx, paths);
+        }
+    }
+
+    fn import_files(&mut self, ctx: &Context, paths: Vec<PathBuf>) {
         let root = self.root.clone();
         let mut library = self.library.clone();
         self.start(ctx, move || {
-            let Some(paths) = rfd::FileDialog::new()
-                .add_filter("Valve packages", &["vpk"])
-                .pick_files()
-            else {
-                return Ok(WorkUpdate::Done(None, String::new()));
-            };
             let count = paths.len();
             let mut errors = Vec::new();
             for path in paths {
-                if let Err(error) = deadlock::import(&root, &mut library, &path) {
+                let valid = path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk"));
+                let result = if valid { deadlock::import(&root, &mut library, &path) } else { Err("Choose a VPK file.".into()) };
+                if let Err(error) = result {
                     errors.push(format!(
                         "{}: {error}",
                         path.file_name().unwrap_or_default().to_string_lossy()
@@ -556,32 +679,12 @@ impl App {
                 }
             }
             Err(error) => {
-                self.notice = Some((error.to_string(), true));
+                self.notice = Some(crate::Notice::new(error.to_string(), true));
             }
         }
     }
 
     fn footer(&mut self, ctx: &Context, busy: bool) {
-        let mut opacity = 1.0;
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|(message, error)| !error && temporary_notice(message))
-            && let Some(start) = self.notice_time
-        {
-            let elapsed = start.elapsed();
-            let hold = Duration::from_secs(3);
-            let fade = Duration::from_millis(450);
-            if elapsed >= hold + fade {
-                self.notice = None;
-                self.notice_time = None;
-            } else if elapsed >= hold {
-                opacity = 1.0 - (elapsed - hold).as_secs_f32() / fade.as_secs_f32();
-                ctx.request_repaint_after(Duration::from_millis(16));
-            } else {
-                ctx.request_repaint_after(hold - elapsed);
-            }
-        }
         egui::TopBottomPanel::bottom("profiles")
             .frame(
                 Frame::new()
@@ -593,7 +696,7 @@ impl App {
                     ui.add_enabled_ui(!busy && self.confirm_remove.is_none() && self.reorder.is_none(), |ui| {
                         let active = self.library.active;
                         let mut selected = active;
-                        egui::ComboBox::from_id_salt("profile picker")
+                        crate::dropdown::Dropdown::from_id_salt("profile picker")
                             .selected_text(&self.library.profile().name)
                             .width(147.0)
                             .truncate()
@@ -616,7 +719,7 @@ impl App {
                             self.select_profile(next);
                         }
                         ui.separator();
-                        ui.menu_button("Export/Import profile", |ui| {
+                        crate::dropdown::menu(&ui.button("Export/Import profile")).show(|ui| {
                             if ui.button("Export as code").clicked() {
                                 self.share_dialog = Some(ShareDialog::Export(false));
                                 ui.close();
@@ -642,18 +745,15 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.app_update_button(ui);
                         if busy {
-                            ui.label("Working…");
-                            ui.spinner();
-                        } else if let Some(message) = self.app_update.status() {
-                            ui.add(egui::Label::new(message).truncate()).on_hover_text(message);
-                        } else if let Some((message, error)) = &self.notice {
-                            let color = if *error {
-                                colors(ui).error
-                            } else {
-                                colors(ui).muted.gamma_multiply(opacity)
-                            };
-                            ui.add(egui::Label::new(RichText::new(message).color(color)).truncate())
-                                .on_hover_text(message);
+                            if !self.transfer.as_ref().is_some_and(|p| p.show(ui)) {
+                                ui.label("Working");
+                                ui.spinner();
+                            }
+                        } else if !self.app_update.show_status(ui)
+                            && let Some(notice) = &mut self.notice
+                            && !notice.show(ui)
+                        {
+                            self.notice = None;
                         }
                     });
                 });
@@ -749,13 +849,16 @@ impl App {
             ui.heading(format!("{verb} profile"));
             if !matches!(edit.action, NameAction::Import(_)) {
                 let old = edit.index;
-                egui::ComboBox::from_label("Profile")
-                    .selected_text(&self.library.profiles[edit.index].name)
-                    .show_ui(ui, |ui| {
-                        for (i, p) in self.library.profiles.iter().enumerate() {
-                            ui.selectable_value(&mut edit.index, i, &p.name);
-                        }
-                    });
+                ui.horizontal(|ui| {
+                    dropdown::Dropdown::from_id_salt("Profile")
+                        .selected_text(&self.library.profiles[edit.index].name)
+                        .show_ui(ui, |ui| {
+                            for (i, p) in self.library.profiles.iter().enumerate() {
+                                ui.selectable_value(&mut edit.index, i, &p.name);
+                            }
+                        });
+                    ui.label("Profile");
+                });
                 if old != edit.index {
                     let name = &self.library.profiles[edit.index].name;
                     edit.name = if matches!(edit.action, NameAction::Duplicate) {
@@ -790,13 +893,13 @@ impl App {
                 }
                 action => {
                     let root = self.root.clone();
-                    self.start(ctx, move || {
+                    self.start_transfer(ctx, move |progress| {
                         match action {
                             NameAction::Duplicate => {
                                 profile::duplicate(&root, &mut library, edit.index, &edit.name)
                             }
                             NameAction::Import(archive) => {
-                                archive.install(&root, &mut library, &edit.name)
+                                archive.install(&root, &mut library, &edit.name, &progress)
                             }
                             NameAction::Rename => unreachable!(),
                         }
@@ -831,7 +934,7 @@ impl App {
                         if let Err(e) =
                             deadlock::delete_profile(&self.root, &mut self.library, index)
                         {
-                            self.notice = Some((e.to_string(), true));
+                            self.notice = Some(crate::Notice::new(e.to_string(), true));
                         }
                     }
                 });
@@ -840,9 +943,9 @@ impl App {
             ui.heading("Change Profile");
             ui.separator();
             let mut selected = None;
-            egui::ScrollArea::vertical()
+            crate::scroll::show(egui::ScrollArea::vertical()
                 .max_height(ctx.content_rect().height() * 0.48)
-                .show(ui, |ui| {
+                , ui, |ui| {
                     for (index, profile) in self.library.profiles.iter().enumerate() {
                         ui.horizontal(|ui| {
                             if ui
@@ -920,6 +1023,8 @@ impl App {
         } else if create {
             let mut next = self.library.clone();
             next.profiles.push(Profile {
+                pack_revisions: Default::default(),
+                saved_modpacks: Default::default(),
                 sounds: Default::default(),
                 graphics: Default::default(),
                 autoexec: Default::default(),
@@ -930,7 +1035,7 @@ impl App {
             match deadlock::install_bundles(&self.root, &mut next) {
                 Ok(()) => self.select_profile(next),
                 Err(e) => {
-                    self.notice = Some((e.to_string(), true));
+                    self.notice = Some(crate::Notice::new(e.to_string(), true));
                     return;
                 }
             }
@@ -938,6 +1043,7 @@ impl App {
         }
     }
     fn launch(&mut self, ctx: &Context, modded: bool) {
+        self.tracking.stop_full_history();
         let (Some(steam), Some(install)) = (self.steam.clone(), self.library.install.clone())
         else {
             self.page = Page::Settings;
@@ -966,7 +1072,7 @@ impl App {
 
     fn save_install(&mut self, path: PathBuf) {
         if !deadlock::valid_install(&path) {
-            self.notice = Some((
+            self.notice = Some(crate::Notice::new(
                 "Choose the Deadlock folder that contains the game folder.".into(),
                 true,
             ));
@@ -977,9 +1083,9 @@ impl App {
         match deadlock::save(&self.root, &next) {
             Ok(()) => {
                 self.library = next;
-                self.notice = Some(("Saved the game folder.".into(), false));
+                self.notice = Some(crate::Notice::new("Saved the game folder.".into(), false));
             }
-            Err(error) => self.notice = Some((error.to_string(), true)),
+            Err(error) => self.notice = Some(crate::Notice::new(error.to_string(), true)),
         }
     }
 
@@ -1093,11 +1199,11 @@ impl App {
                 });
                 if compact {
                     // Leave room for the three fixed actions, even when the user zooms in.
-                    egui::ScrollArea::vertical()
+                    crate::scroll::show(egui::ScrollArea::vertical()
                         .max_height((ui.available_height() - 88.).max(24.))
                         .min_scrolled_height(24.)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| self.sidebar_pages(ui));
+                        , ui, |ui| self.sidebar_pages(ui));
                 } else {
                     self.sidebar_pages(ui);
                 }
@@ -1125,6 +1231,7 @@ impl App {
             (Page::InstalledMods, SidebarIcon::Installed(mod_update)),
             (Page::OnlineMods, SidebarIcon::Globe),
             (Page::Wardrobe, SidebarIcon::Wardrobe),
+            (Page::Modpacks, SidebarIcon::Modpacks),
         ] {
             let mut item = sidebar_item(ui, page.title(), icon, self.page == page, true);
             if page == Page::InstalledMods && mod_update {
@@ -1135,10 +1242,11 @@ impl App {
                 self.config_editor = None;
             }
         }
-        sidebar_section(ui, "Other");
+        sidebar_section(ui, "Tools");
         for (page, icon) in [
             (Page::ConfigEditor, SidebarIcon::Sliders),
             (Page::SoundEditor, SidebarIcon::Sound),
+            (Page::PlayerLookup, SidebarIcon::Account(None, false)),
             (Page::Autoexec, SidebarIcon::Terminal),
         ] {
             if sidebar_item(ui, page.title(), icon, self.page == page, true).clicked()
@@ -1207,10 +1315,10 @@ impl App {
                 });
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.spacing_mut().scroll.floating = false;
-                egui::ScrollArea::vertical()
+                crate::scroll::show(egui::ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() * 0.58).min(520.0))
                     .auto_shrink([false, true])
-                    .show(ui, |ui| {
+                    , ui, |ui| {
                         for entry in &self.updates.available {
                             Frame::new().fill(colors(ui).base).corner_radius(5)
                                 .inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -1235,12 +1343,17 @@ impl App {
         if !updates.is_empty() {
             let root = self.root.clone();
             let mut library = self.library.clone();
-            self.start(ctx, move || {
+            self.start_transfer(ctx, move |progress| {
+                recovery::capture(&root,library.profile(),"Before mod update").map_err(|e|e.to_string())?;
                 let mut failures = Vec::new();
                 let mut count = 0;
                 for (folder, listing) in updates {
-                    match deadlock::update_online(&root, &mut library, &folder, &listing) {
+                    match deadlock::update_online(&root, &mut library, &folder, &listing, &progress) {
                         Ok(()) => count += 1,
+                        Err(_) if progress.cancelled() => {
+                            failures.push(transfer::CANCELLED.to_owned());
+                            break;
+                        }
                         Err(error) => failures.push(format!("{}: {error}", listing.name)),
                     }
                 }
@@ -1259,17 +1372,30 @@ impl App {
 
     fn catalog_action(&mut self, ctx: &Context, action: Option<online_view::CatalogAction>) {
         match action {
+            Some(online_view::CatalogAction::ResolveModLink(row)) => self.start(ctx, move || {
+                online::details(&row)
+                    .map_err(|error| error.to_string())?
+                    .page
+                    .filter(|url| online::is_https(url))
+                    .map(WorkUpdate::ModLink)
+                    .ok_or_else(|| "The source did not provide a link for this mod.".into())
+            }),
             Some(online_view::CatalogAction::Rule(change)) => {
                 let mut next = self.library.clone();
                 change.apply(&mut next.rules);
                 self.select_profile(next);
             }
+            Some(online_view::CatalogAction::AddToPack(key, entry)) => self.add_to_pack(key, entry),
             Some(online_view::CatalogAction::Bookmark(row)) => {
                 let mut next = self.library.clone();
                 next.toggle_bookmark(row);
                 self.select_profile(next);
             }
-            Some(online_view::CatalogAction::ChooseFolder(row)) => self.online.folders.choose(row),
+            Some(online_view::CatalogAction::FileBookmark(row, folder)) => {
+                let mut next = self.library.clone();
+                next.file_bookmark(&row, folder);
+                self.select_profile(next);
+            }
             Some(online_view::CatalogAction::Install(listing)) => self.download(ctx, listing),
             Some(online_view::CatalogAction::Uninstall(index)) => self.confirm_remove = Some(index),
             None => {}
@@ -1289,14 +1415,8 @@ impl App {
         let wide = ui.available_width() >= 160.0 + filters_width + actions_width + 2.0 * gap;
         let mut grid = false;
         let mut actions = |ui: &mut egui::Ui, app: &mut Self| {
-            app.review_button(ui, Vec2::new(ACTION_WIDTH, ROW_HEIGHT));
-            if ui
-                .add_enabled(
-                    !busy,
-                    primary(ui, "+ Add Mods").min_size(Vec2::new(ACTION_WIDTH, ROW_HEIGHT)),
-                )
-                .clicked()
-            {
+            app.mod_tools_button(ui, Vec2::new(ACTION_WIDTH, ROW_HEIGHT), busy);
+            if primary_action(ui, "+ Add Mods", Vec2::new(ACTION_WIDTH, ROW_HEIGHT), !busy).clicked() {
                 app.import(ctx);
             }
             grid = online_view::view_picker(ui, "installed");
@@ -1321,14 +1441,7 @@ impl App {
                             .color(colors(ui).muted),
                     ),
             );
-            egui::ComboBox::from_id_salt("mod status filter")
-                .width(FILTER_WIDTH)
-                .selected_text(self.filter.label())
-                .show_ui(ui, |ui| {
-                    for filter in [Filter::All, Filter::Enabled, Filter::Disabled] {
-                        ui.selectable_value(&mut self.filter, filter, filter.label());
-                    }
-                });
+            self.filter.picker(ui, FILTER_WIDTH);
             online_view::installed_sources(ui, &mut self.installed_sources);
             if wide {
                 actions(ui, self);
@@ -1352,7 +1465,7 @@ impl App {
         self.review_mods(ctx, ui, busy);
         ui.separator();
 
-        if self.library.profile().mods.is_empty() {
+        if !self.library.profile().mods.iter().any(deadlock::Mod::available) {
             Frame::new()
                 .fill(colors(ui).panel)
                 .corner_radius(6)
@@ -1365,7 +1478,7 @@ impl App {
                         ui.label(title("No installed mods yet", 24.0));
                         ui.label(
                             RichText::new(
-                                "Add a .vpk file. For a split package, select its _dir.vpk file.",
+                                "Drop a VPK here or browse for files. For split packages, choose the _dir.vpk file.",
                             )
                             .color(colors(ui).muted),
                         );
@@ -1388,11 +1501,11 @@ impl App {
         let mut config_target = None;
         let mut repair_action = None;
         let mut menu_action=None;
-        egui::ScrollArea::vertical()
+        crate::scroll::show(egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            , ui, |ui| {
                 let mut visible = Vec::new();
-                for (index, item) in self.library.profile().mods.iter().enumerate() {
+                for (index, item) in self.library.profile().mods.iter().enumerate().filter(|(_, m)| m.available()) {
                     if !self.installed_sources.is_empty() {
                         let matches = match &item.origin {
                             Some(origin) => self.installed_sources.contains(&Some(origin.site)),
@@ -1402,7 +1515,7 @@ impl App {
                                     || legacy_icon(item, self.installed_manifests
                                         .entry(item.folder.clone())
                                         .or_insert_with(|| mod_config::manifest(&self.root, item).ok().flatten())
-                                        .as_ref())),
+                                        .as_ref()).is_some()),
                         };
                         if !matches { continue; }
                     }
@@ -1427,7 +1540,6 @@ impl App {
                         .or_insert_with(|| mod_config::manifest(&self.root, item).ok().flatten())
                         .as_ref();
                     let own = catalog.rows.iter().find(|r| r.installed_as(item));
-                    let crygup_icon = own.is_some() || legacy_icon(item, manifest);
                     ui.push_id(egui::Id::new(&item.folder), |ui| {
                         Frame::new()
                             .fill(colors(ui).panel)
@@ -1443,7 +1555,7 @@ impl App {
                                             ui,
                                             item,
                                             rect,
-                                            crygup_icon,
+                                            installed_icon_id(item, own, manifest),
                                         );
                                         library_labels(
                                             ui,
@@ -1476,11 +1588,7 @@ impl App {
                                             Layout::left_to_right(Align::Center),
                                             |ui| {
                                                 ui.set_width(width);
-                                                if crygup_icon {
-                                                    self.installed_media.crygup_icon(ui);
-                                                } else {
-                                                    self.installed_media.icon(ui, item);
-                                                }
+                                                self.installed_media.icon(ui, item, installed_icon_id(item, own, manifest));
                                                 ui.vertical(|ui| {
                                                     ui.set_max_width(
                                                         (ui.available_width() - 20.0).max(0.0),
@@ -1533,55 +1641,48 @@ impl App {
                                 if let Some(response)=hit {
                                     response.context_menu(|ui| {
                                         if let Some(row)=own.cloned().or_else(||self.installed_media.listing(item)){
-                                            mod_menu::menu(ui,&row,&self.library.bookmarks,&self.library.rules,busy,&mut menu_action);
+                                            mod_menu::menu(ui,&row,&self.library.bookmarks, &self.library.bookmark_folders, &self.library.rules, &self.modpacks.mine,item.origin.as_ref().and_then(|o|o.package.as_deref()),busy,true,&mut menu_action);
                                         } else {
                                             ui.weak("This local mod has no online source.");
                                         }
                                     });
                                 }
                                 if self.installed_media.is_open(&item.folder) {
-                                    let closed = kind.details(ui, &item.name, |ui| {
+                                    let page = self.installed_media.page(&item.folder).map(str::to_owned);
+                                    let host = egui::Id::new(("installed preview", self.library.active, &item.folder));
+                                    let closed = kind.details(ui, &item.name, host, &mut self.skin_preview, |ui| {
                                         if let Some(row) = own {
-                                            ui.separator();
                                             ui.label(
                                                 catalog
                                                     .description(&row.origin.id)
                                                     .unwrap_or_default(),
                                             );
-                                            ui.separator();
-                                        } else if self
-                                            .installed_media
-                                            .show_details(ui, &item.folder)
-                                        {
-                                            ui.separator();
                                         } else {
-                                            ui.add_space(6.0);
+                                            self.installed_media.show_details(ui, &item.folder);
                                         }
-                                        ui.horizontal_wrapped(|ui| {
-                                            if let Some(manifest) = manifest
-                                                && ui
-                                                    .add_enabled(
-                                                        !busy,
-                                                        Button::new("Config Editor")
-                                                            .min_size(MOD_ACTION_SIZE),
-                                                    )
-                                                    .clicked()
-                                            {
-                                                config_target = Some(manifest.id.clone());
-                                            }
-                                            open_file_location(
-                                                ui,
-                                                &self.root,
-                                                item,
-                                                busy,
-                                                &mut self.notice,
-                                            );
-                                            if let Some(page) =
-                                                self.installed_media.page(&item.folder)
-                                            {
-                                                online_view::open_page_button(ui, page);
-                                            }
-                                        });
+                                    }, |ui, viewer| {
+                                        viewer.installed_details(ui, host, self.library.install.as_deref(), &self.root, item);
+                                        if let Some(manifest) = manifest
+                                            && ui
+                                                .add_enabled(
+                                                    !busy,
+                                                    Button::new("Config Editor")
+                                                        .min_size(MOD_ACTION_SIZE),
+                                                )
+                                                .clicked()
+                                        {
+                                            config_target = Some(manifest.id.clone());
+                                        }
+                                        open_file_location(
+                                            ui,
+                                            &self.root,
+                                            item,
+                                            busy,
+                                            &mut self.notice,
+                                        );
+                                        if let Some(page) = page.as_deref() {
+                                            online_view::open_page_button(ui, page);
+                                        }
                                     });
                                     if closed || (kind == Card::Grid && config_target.is_some()) {
                                         self.installed_media.toggle(&item.folder);
@@ -1602,7 +1703,7 @@ impl App {
         {
             let item = &mut self.library.mods_mut()[index];
             item.enabled = !item.enabled;
-            self.notice = Some((error.to_string(), true));
+            self.notice = Some(crate::Notice::new(error.to_string(), true));
         }
         self.catalog_action(ctx,menu_action);
         if let Some(action) = repair_action {
@@ -1620,7 +1721,7 @@ impl App {
         self.config_mods = match mod_config::manifests(&self.root, &self.library.profile().mods) {
             Ok(mods) => Some(mods),
             Err(error) => {
-                self.notice = Some((error.to_string(), true));
+                self.notice = Some(crate::Notice::new(error.to_string(), true));
                 None
             }
         };
@@ -1660,10 +1761,10 @@ impl App {
         }
         self.installed_media.update(ui.ctx());
         let catalog = online::crygup_catalog();
-        egui::ScrollArea::vertical()
+        crate::scroll::show(egui::ScrollArea::vertical()
             .id_salt("config mods")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            , ui, |ui| {
                 for item in mods {
                     ui.push_id(&item.id, |ui| {
                         let row = Frame::new()
@@ -1676,8 +1777,8 @@ impl App {
                                     .is_some_and(|(id, _)| id == &item.id);
                                 let header = config_header(ui, &item.name, open, true);
                                 if let Some(installed) = self.library.profile().mods.get(item.mod_index) {
-                                    let own = legacy_icon(installed, Some(item))
-                                        || catalog.rows.iter().any(|r| r.installed_as(installed));
+                                    let own = installed_icon_id(installed,
+                                        catalog.rows.iter().find(|r| r.installed_as(installed)), Some(item));
                                     let rect = egui::Rect::from_center_size(
                                         header.rect.left_center() + Vec2::new(24.0, 0.0),
                                         Vec2::splat(30.0),
@@ -1699,7 +1800,7 @@ impl App {
                                     Frame::new()
                                         .inner_margin(Margin::symmetric(12, 6))
                                         .show(ui, |ui| {
-                                            edit_config(ui, &self.root, item, state, can_edit, &mut self.notice);
+                                            edit_config(ui, &self.root, item, state, can_edit, &self.library.profile().autoexec, &mut self.notice);
                                         });
                                 }
                             });
@@ -1715,6 +1816,7 @@ impl App {
                     });
                 }
             });
+
     }
 }
 
@@ -1737,7 +1839,7 @@ fn open_file_location(
     root: &std::path::Path,
     item: &deadlock::Mod,
     busy: bool,
-    notice: &mut Option<(String, bool)>,
+    notice: &mut Option<Notice>,
 ) {
     if ui
         .add_enabled(
@@ -1748,7 +1850,7 @@ fn open_file_location(
         && let Err(error) = deadlock::mod_folder(root, item)
             .and_then(|path| Ok(Command::new("explorer.exe").arg(path).spawn()?))
     {
-        *notice = Some((format!("Could not open the mod folder. {error}"), true));
+        *notice = Some(crate::Notice::new(format!("Could not open the mod folder. {error}"), true));
     }
 }
 
@@ -1765,8 +1867,10 @@ fn install_download(
     mut library: Library,
     download: online::Download,
     index: usize,
+    progress: &transfer::Progress,
 ) -> WorkResult {
-    let path = download.unpack(index).map_err(|error| error.to_string())?;
+    let path = download.unpack(index, progress).map_err(|error| error.to_string())?;
+    progress.installing().map_err(|error| error.to_string())?;
     deadlock::import_online(
         &root,
         &mut library,
@@ -1781,11 +1885,18 @@ fn install_download(
     ))
 }
 
-fn legacy_icon(item: &deadlock::Mod, manifest: Option<&mod_config::Manifest>) -> bool {
-    item.origin.is_none() && matches!(
-        manifest.map(|m| m.id.as_str()),
-        Some("crygup_vindicta_crosshair" | "crygup_player_favorites" | "crygup_lane_preference")
-    )
+fn legacy_icon<'a>(item: &deadlock::Mod, manifest: Option<&'a mod_config::Manifest>) -> Option<&'a str> {
+    if item.origin.is_some() { return None; }
+    let id = manifest?.id.strip_prefix("crygup_")?;
+    online_images::has_mod_icon(id).then_some(id)
+}
+
+fn installed_icon_id<'a>(item: &'a deadlock::Mod, listing: Option<&'a online::Listing>,
+    manifest: Option<&'a mod_config::Manifest>) -> Option<&'a str> {
+    if let Some(origin) = &item.origin {
+        return (origin.site == online::Site::Crygup).then_some(origin.id.as_str());
+    }
+    listing.map(|row| row.origin.id.as_str()).or_else(|| legacy_icon(item, manifest))
 }
 
 fn config_header(ui: &mut egui::Ui, name: &str, open: bool, can_edit: bool) -> egui::Response {
@@ -1815,7 +1926,7 @@ fn toggle_config(
     item: &mod_config::Manifest,
     open: bool,
     editor: &mut Option<(String, Option<mod_config::Store>)>,
-    notice: &mut Option<(String, bool)>,
+    notice: &mut Option<Notice>,
 ) {
     if open {
         *editor = None;
@@ -1824,11 +1935,64 @@ fn toggle_config(
     let state = match mod_config::Store::for_mod(root, item) {
         Ok(state) => Some(state),
         Err(error) => {
-            *notice = Some((error.to_string(), true));
+            *notice = Some(crate::Notice::new(error.to_string(), true));
             None
         }
     };
     *editor = Some((item.id.clone(), state));
+}
+
+fn edit_chat_words(ui: &mut egui::Ui, root: &std::path::Path, width: f32, notice: &mut Option<Notice>) {
+    let id = ui.id().with(("chat filter words", root));
+    let cached = ui.data(|data| data.get_temp::<(String, String)>(id));
+    let (mut saved, mut draft) = match cached {
+        Some(pair) => pair,
+        None => match mod_config::chat_filter_words(root) {
+            Ok(words) => (words.clone(), words),
+            Err(error) => {
+                ui.label(format!("Could not read the word list. {error}"));
+                return;
+            }
+        },
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.allocate_ui_with_layout(Vec2::new(width, 32.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_width(width);
+            ui.label("Word list");
+        });
+        let field_width = (ui.available_width() - 100.0).clamp(100.0, 390.0);
+        text_field(ui, [field_width, 34.0], TextEdit::singleline(&mut draft)
+            .vertical_align(egui::Align::Center).margin(egui::Margin::symmetric(10, 3))
+            .char_limit(mod_config::MAX_CHAT_WORDS_CHARS).hint_text(RichText::new("Words separated by commas or spaces").color(colors(ui).muted.gamma_multiply(0.7))));
+        if ui.add_enabled(saved != draft, Button::new("Save words")).clicked() {
+            match mod_config::save_chat_filter_words(root, &draft) {
+                Ok(()) => saved.clone_from(&draft),
+                Err(error) => *notice = Some(crate::Notice::new(error.to_string(), true)),
+            }
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(id, (saved, draft)));
+}
+
+fn chat_history_count(ui: &mut egui::Ui, field: &mod_config::Field, before: usize) -> usize {
+    let id = ui.make_persistent_id("message count");
+    let draft = ui.data_mut(|data| data.remove_temp::<String>(id));
+    let mut text = draft.filter(|_| ui.is_enabled() && ui.memory(|m| m.has_focus(id)))
+        .unwrap_or_else(|| (before + 1).to_string());
+    let input = text_field(ui, [68., 28.], TextEdit::singleline(&mut text)
+        .id(id).interactive(ui.is_enabled())
+        .horizontal_align(egui::Align::Center).vertical_align(egui::Align::Center))
+        .on_hover_text(format!("Enter a message count from 1 to {}.", field.count()));
+    ui.weak("messages");
+    let value = text.trim().parse::<usize>().ok()
+        .filter(|n| (1..=field.count()).contains(n));
+    if input.has_focus() {
+        ui.data_mut(|data| data.insert_temp(id, text));
+    }
+    if input.changed() && let Some(n) = value {
+        return n - 1;
+    }
+    before
 }
 
 fn edit_config(
@@ -1837,7 +2001,8 @@ fn edit_config(
     item: &mod_config::Manifest,
     state: &mut Option<mod_config::Store>,
     can_edit: bool,
-    notice: &mut Option<(String, bool)>,
+    autoexec: &deadlock::Autoexec,
+    notice: &mut Option<Notice>,
 ) {
     if can_edit
         && ui.input(|input| {
@@ -1854,7 +2019,7 @@ fn edit_config(
             }
             Err(error) => {
                 *state = None;
-                *notice = Some((error.to_string(), true));
+                *notice = Some(crate::Notice::new(error.to_string(), true));
             }
         }
     }
@@ -1867,42 +2032,105 @@ fn edit_config(
     }
     let search_id = ui.id().with("settings search");
     let mut search = String::new();
-    if item.fields.len() > 12 {
+    let (fields, history_count) = item.editor_fields();
+    if fields.len() > 12 {
         search = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
         if online_view::catalog_search(ui, ui.available_width().min(820.), &mut search, "Search settings").changed() {
             ui.data_mut(|d| d.insert_temp(search_id, search.clone()));
         }
     }
     let filter = search.trim().to_lowercase();
-    if item.fields[0].control.is_some() || item.fields.len() > 12 {
+    if item.fields[0].control.is_some() || fields.len() > 12 {
         ui.separator();
     }
     ui.add_enabled_ui(can_edit, |ui| {
         if let Some(state) = state {
-            let width = (ui.available_width() * 0.40).min(if item.fields.len() > 12 { 260.0 } else { 190.0 });
-            for field in &item.fields {
-                if !filter.is_empty() && !field.label.to_lowercase().contains(&filter) {continue;}
-                ui.push_id(&field.key, |ui| ui.horizontal(|ui| {
+            let width = fields.iter().map(|field| {
+                let label = field.checkbox_group().unwrap_or(&field.label);
+                egui::WidgetText::from(label).into_galley(
+                    ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body,
+                ).size().x
+            }).fold(0.0, f32::max).ceil().min(ui.available_width() * 0.5);
+            let mut section = None;
+            for row in fields.chunk_by(|a, b| a.checkbox_group().is_some() && a.checkbox_group() == b.checkbox_group()) {
+                if let Some(title) = row[0].spec.get("section").and_then(|s| s.as_str()) {
+                    section = Some(title);
+                }
+                let group = row[0].checkbox_group();
+                let mut visible = row.iter().filter(|f| f.matches_filter(&filter)).peekable();
+                if visible.peek().is_none() { continue; }
+                if let Some(title) = section.take() {
+                    settings::section(ui, title);
+                }
+                let reasons: Vec<_> = visible.clone().filter_map(|f| f.disabled_reason(item, state)).collect();
+                ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
                         Vec2::new(width, 32.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.set_width(width);
-                            ui.add(egui::Label::new(&field.label).truncate());
+                            ui.add(egui::Label::new(group.unwrap_or(&row[0].label)).wrap());
                         },
                     );
-                    let before = state.choice(item.key(), field);
-                    let value = community::widget(ui, field, before);
-                    if value != before {
-                        match mod_config::Store::set_choice(root, item, field, value) {
-                            Ok(latest) => {
-                                *state = latest;
-                                *notice = None;
+                    let mut control = |ui: &mut egui::Ui, field: &mod_config::Field| {
+                        ui.push_id(&field.key, |ui| {
+                            let before = state.choice(item.key(), field);
+                            let value = if history_count.is_some_and(|limit| limit.key == field.key) {
+                                let reason = field.disabled_reason(item, state);
+                                let entry = ui.add_enabled_ui(reason.is_none(), |ui| {
+                                    chat_history_count(ui, field, before)
+                                });
+                                if let Some(reason) = reason {
+                                    entry.response.on_disabled_hover_text(reason);
+                                }
+                                entry.inner
+                            } else if group.is_some() {
+                                let reason = field.disabled_reason(item, state);
+                                let mut on = before == 1 && reason.is_none();
+                                let checkbox = ui.add_enabled(reason.is_none(), egui::Checkbox::new(&mut on, field.option_label()));
+                                if let Some(reason) = reason {
+                                    checkbox.on_disabled_hover_text(reason);
+                                } else {
+                                    checkbox.on_hover_text(&field.label);
+                                }
+                                if reason.is_some() { before } else { usize::from(on) }
+                            } else {
+                                community::widget(ui, field, before)
+                            };
+                            if value != before {
+                                match mod_config::Store::set_choice(root, item, field, value) {
+                                    Ok(latest) => {
+                                        *state = latest;
+                                        *notice = None;
+                                    }
+                                    Err(error) => *notice = Some(crate::Notice::new(error.to_string(), true)),
+                                }
                             }
-                            Err(error) => *notice = Some((error.to_string(), true)),
+                        });
+                    };
+                    if group.is_some() {
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for field in visible { control(ui, field); }
+                            });
+                            for reason in reasons {
+                                ui.weak(reason);
+                            }
+                        });
+                    } else {
+                        control(ui, &row[0]);
+                        if row[0].key == "history" && let Some(field) = history_count {
+                            control(ui, field);
                         }
                     }
-                }));
+                });
+                if item.id == "crygup_chat_tools" && row[0].key == "censor_mode" {
+                    edit_chat_words(ui, root, width, notice);
+                }
+            }
+            if item.supports_quick_chat() && "quick chat message keybind team match".contains(&filter) {
+                settings::section(ui, "Quick chat");
+                quick_chat::editor(ui, root, item, state, autoexec, notice);
             }
         }
         if ui
@@ -1913,13 +2141,14 @@ fn edit_config(
             let result = mod_config::Store::open_config_path(root, item)
                 .and_then(|path| Ok(Command::new("notepad.exe").arg(path).spawn()?));
             if let Err(error) = result {
-                *notice = Some((format!("Could not open the config file. {error}"), true));
+                *notice = Some(crate::Notice::new(format!("Could not open the config file. {error}"), true));
             }
         }
     });
 }
 
 enum SidebarIcon {
+    Modpacks,
     Wardrobe,
     Terminal,
     Sound,
@@ -1993,6 +2222,13 @@ fn sidebar_item(
     let stroke = Stroke::new(1.25_f32, color);
     let alert = matches!(icon, SidebarIcon::Account(_,true) | SidebarIcon::Installed(true));
     match icon {
+        SidebarIcon::Modpacks => {
+            for y in [-4.0, 0.0, 4.0] {
+                let points = [(-7., y), (0., y+3.5), (7., y)].map(|(x,y)| center + Vec2::new(x,y));
+                painter.add(egui::Shape::line(points.to_vec(), stroke));
+            }
+            painter.add(egui::Shape::line([(-7.,-4.),(0.,-7.5),(7.,-4.)].map(|(x,y)|center+Vec2::new(x,y)).to_vec(),stroke));
+        }
         SidebarIcon::Wardrobe => paint_shirt(painter, center, stroke),
         SidebarIcon::Terminal => {
             painter.add(egui::Shape::line([(-6.,-4.),(-2.,0.),(-6.,4.)].map(|(x,y)|center+Vec2::new(x,y)).to_vec(),stroke));
@@ -2066,6 +2302,7 @@ fn sidebar_item(
 }
 
 fn header(ui: &mut egui::Ui, heading: &str) {
+    window::set_ui_zoom(ui.ctx().zoom_factor());
     let viewport = ui.ctx().content_rect();
     let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
     let control_size = Vec2::new(window::CONTROL_WIDTH, window::CONTROL_HEIGHT);
@@ -2168,50 +2405,6 @@ fn header(ui: &mut egui::Ui, heading: &str) {
     }
 }
 
-fn resize_edge(
-    rect: egui::Rect,
-    point: egui::Pos2,
-) -> Option<(egui::ResizeDirection, egui::CursorIcon)> {
-    use egui::{CursorIcon as Cursor, ResizeDirection as Edge};
-    let distance = window::RESIZE_MARGIN;
-    let west = point.x - rect.left() < distance;
-    let east = rect.right() - point.x < distance;
-    let north = point.y - rect.top() < distance;
-    let south = rect.bottom() - point.y < distance;
-    Some(match (west, east, north, south) {
-        (true, _, true, _) => (Edge::NorthWest, Cursor::ResizeNwSe),
-        (_, true, true, _) => (Edge::NorthEast, Cursor::ResizeNeSw),
-        (true, _, _, true) => (Edge::SouthWest, Cursor::ResizeNeSw),
-        (_, true, _, true) => (Edge::SouthEast, Cursor::ResizeNwSe),
-        (true, _, _, _) => (Edge::West, Cursor::ResizeHorizontal),
-        (_, true, _, _) => (Edge::East, Cursor::ResizeHorizontal),
-        (_, _, true, _) => (Edge::North, Cursor::ResizeVertical),
-        (_, _, _, true) => (Edge::South, Cursor::ResizeVertical),
-        _ => return None,
-    })
-}
-
-fn resize_window(ctx: &Context) {
-    let pointer = ctx.input(|input| {
-        (!input.viewport().maximized.unwrap_or(false))
-            .then(|| {
-                input
-                    .pointer
-                    .hover_pos()
-                    .map(|point| (point, input.pointer.primary_pressed()))
-            })
-            .flatten()
-    });
-    if let Some((point, pressed)) = pointer
-        && let Some((direction, cursor)) = resize_edge(ctx.content_rect(), point)
-    {
-        ctx.set_cursor_icon(cursor);
-        if pressed {
-            ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
-        }
-    }
-}
-
 fn profile_modal(ctx: &Context, id: &'static str) -> egui::Modal {
     egui::Modal::new(egui::Id::new(id)).frame(
         Frame::new()
@@ -2223,6 +2416,28 @@ fn profile_modal(ctx: &Context, id: &'static str) -> egui::Modal {
             .corner_radius(6)
             .inner_margin(Margin::same(22)),
     )
+}
+
+fn dialog_heading(ui: &mut egui::Ui, label: &str) -> bool {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.), egui::Sense::hover());
+    let mut heading = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(38., 0.)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    heading.add_sized(
+        heading.available_size(),
+        egui::Label::new(crate::title(label, 24.)).truncate(),
+    );
+    let mut right = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    right
+        .add_sized([30., 27.], egui::Button::new("×"))
+        .on_hover_text("Close")
+        .clicked()
 }
 
 fn profile_modal_size(ui: &mut egui::Ui) {
@@ -2249,13 +2464,24 @@ fn ui_button<'a>(ui: &egui::Ui, text: &'a str) -> Button<'a> {
 }
 
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.native_window.save(storage);
+    }
+
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.poll_modpack_owner(ctx);
+        self.tracking.update(&self.root, self.account.tracking_account(), self.work.is_some(), ctx);
         if let Some(work) = &self.work {
             match work.try_recv() {
+                Ok(Ok(WorkUpdate::Modpacks(reply))) => { self.work = None; self.finish_modpack(ctx, reply); }
+                Ok(Ok(WorkUpdate::ModLink(link))) => {
+                    self.work = None;
+                    ctx.copy_text(link);
+                }
                 Ok(Ok(WorkUpdate::Done(library, message))) => {
                     self.repairs = Default::default();
-                    self.notice_time = temporary_notice(&message).then(Instant::now);
-                    self.notice = (!message.is_empty()).then_some((message, false));
+
+                    self.notice = (!message.is_empty()).then(|| Notice::new(message, false));
                     if let Some(library) = library {
                         self.library = library;
                         if self.page == Page::ConfigEditor {
@@ -2285,17 +2511,28 @@ impl eframe::App for App {
                     self.work = None;
                     self.share_dialog = Some(ShareDialog::Code(code));
                 }
+                Ok(Ok(WorkUpdate::PackDecision(decision))) => {
+                    self.pack_decision = Some(decision);
+                    self.work = None;
+                }
                 Ok(Ok(WorkUpdate::Choose(download))) => {
                     self.install_choices = Some(download);
                     self.work = None;
                 }
                 Ok(Err(error)) => {
+                    if self.transfer.as_ref().is_some_and(|p| p.cancelled()) {
+                        self.install_retry = None;
+                    } else if let Some((_,reason)) = &mut self.install_retry {
+                        *reason = Some(error.clone());
+                    }
                     self.repairs = Default::default();
-                    self.notice = Some((error, true));
+                    self.notice = if self.transfer.as_ref().is_some_and(|p| p.cancelled()) {
+                        Some(Notice::new(transfer::CANCELLED.to_owned(), false))
+                    } else { Some(Notice::new(error, true)) };
                     self.work = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.notice = Some(("The operation stopped before it finished.".into(), true));
+                    self.notice = Some(crate::Notice::new("The operation stopped before it finished.".into(), true));
                     self.work = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -2308,6 +2545,19 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_secs(1));
         let busy = self.work.is_some();
+        if !busy {
+            self.transfer = None;
+            if self.close_after_transfer {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            }
+        } else if let Some(progress) = &self.transfer
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            progress.cancel();
+            self.close_after_transfer = true;
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
         let running = self
             .status
             .as_ref()
@@ -2320,6 +2570,7 @@ impl eframe::App for App {
         self.account_view(ctx, busy);
         let busy = self.work.is_some();
         if self.page != Page::OnlineMods { self.online.leave(); }
+        if self.page != Page::Modpacks { self.online.leave_pack_preview(); }
         if self.page != Page::Wardrobe { self.wardrobe.leave(); }
         if self.page != Page::SoundEditor { self.sound.stop(); }
 
@@ -2334,20 +2585,50 @@ impl eframe::App for App {
                 match self.page {
                     Page::InstalledMods => self.library_view(ctx, ui, busy),
                     Page::Wardrobe => self.wardrobe_view(ui,busy),
+                    Page::Modpacks => self.modpacks_view(ui,busy),
                     Page::OnlineMods => {
-                        let action=self.online.show(ui,&self.library,busy);
+                        let action=self.online.show(ui,&self.library,&self.root,busy,&mut self.skin_preview,&self.modpacks.mine);
                         self.catalog_action(ctx,action);
                     },
                     Page::Settings => self.settings_view(ui, busy),
                     Page::Autoexec => self.autoexec_view(ui,busy),
                     Page::SoundEditor => self.sound_view(ui,busy),
+                    Page::PlayerLookup => self.tracking.players.lookup(ui),
                     Page::Help => self.help_view(ui, busy),
                     Page::ConfigEditor => self.config_view(ui, !busy && !running),
                 }
             });
 
-        resize_window(ctx);
+        if self.page == Page::InstalledMods && !busy && self.reorder.is_none()
+            && ctx.memory(|m| m.top_modal_layer().is_none()) && !egui::Popup::is_any_open(ctx) {
+            let paths: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+            if !paths.is_empty() { self.import_files(ctx, paths); }
+            if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+                egui::Area::new(egui::Id::new("local mod drop")).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .order(egui::Order::Tooltip).show(ctx, |ui| {
+                        Frame::popup(ui.style()).inner_margin(24).show(ui, |ui| {
+                            ui.heading("Drop VPK files to add local mods");
+                            ui.label("For split packages, drop the _dir.vpk file.");
+                        });
+                    });
+            }
+        }
+        if let Some((row,Some(reason))) = &self.install_retry {
+            let dialog = profile_modal(ctx,"failed mod install").show(ctx,|ui| {
+                profile_modal_size(ui);
+                ui.heading("Install failed");
+                ui.strong(&row.name);
+                ui.label(reason);
+                ui.separator();
+                ui.horizontal(|ui| (ui.add(primary(ui,"Retry")).clicked(),ui.button("Close").clicked())).inner
+            });
+            if dialog.inner.0 { self.download(ctx,row.clone()); }
+            else if dialog.inner.1 || dialog.should_close() { self.install_retry = None; }
+        }
+        self.recovery_dialog(ctx);
+        if let Some(progress) = &self.transfer { progress.failure_dialog(ctx); }
         self.choose_package(ctx);
+        self.modpack_decision(ctx);
         self.name_dialog(ctx);
         self.profile_picker(ctx);
         self.profile_dialog(ctx);
@@ -2410,10 +2691,10 @@ impl eframe::App for App {
                 self.installed_media.remove(&folder);
                 self.installed_manifests.remove(&folder);
                 self.config_editor = None;
-                self.notice_time = Some(Instant::now());
+
                 self.notice = Some(match result {
-                    Ok(()) => (format!("Uninstalled {name}."), false),
-                    Err(error) => (error.to_string(), true),
+                    Ok(()) => Notice::new(format!("Uninstalled {name}."), false),
+                    Err(error) => Notice::new(error.to_string(), true),
                 });
             }
             if cancel || uninstall || dialog.should_close() {
@@ -2422,5 +2703,6 @@ impl eframe::App for App {
         }
         window::zoom_preview(ctx);
         self.poll_app_update(ctx);
+        self.skin_preview.finish_frame(ctx);
     }
 }

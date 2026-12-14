@@ -43,7 +43,7 @@ impl Library {
         }
     }
 
-    fn file_bookmark(&mut self, row: &Listing, folder: usize) {
+    pub(crate) fn file_bookmark(&mut self, row: &Listing, folder: usize) {
         let id = if let Some(saved) = self
             .bookmarks
             .iter()
@@ -200,7 +200,6 @@ pub struct Browser {
 }
 
 enum Dialog {
-    Choose(Listing),
     Edit {
         current: Option<usize>,
         parent: usize,
@@ -310,7 +309,7 @@ impl FolderStyle {
                     self.color = Some(rgb);
                 }
             }
-            ui.menu_button("Custom", |ui| {
+            crate::dropdown::menu(&ui.button("Custom")).show(|ui| {
                 ui.spacing_mut().slider_width = 190.;
                 let mut color = self.ink(ui);
                 if egui::color_picker::color_picker_color32(
@@ -384,9 +383,6 @@ fn options(
 }
 
 impl Browser {
-    pub fn choose(&mut self, row: Listing) {
-        self.dialog = Some(Dialog::Choose(row));
-    }
 
     fn editor(
         &mut self,
@@ -441,7 +437,7 @@ impl Browser {
         let label = folders.label(self.view);
         let inside = self.view > UNFILED;
         let buttons = if inside { 218. } else { 118. };
-        egui::ComboBox::from_id_salt("bookmark filter")
+        crate::dropdown::Dropdown::from_id_salt("bookmark filter")
             .selected_text(&label)
             .width((ui.available_width() - buttons).clamp(150., 206.))
             .truncate()
@@ -582,61 +578,6 @@ impl Browser {
         let modal = crate::profile_modal(ctx, "bookmark folders").show(ctx, |ui| {
             crate::profile_modal_size(ui);
             match &mut dialog {
-                Dialog::Choose(row) => {
-                    let height = (ctx.content_rect().height() - 230.).clamp(70., 420.);
-                    ui.set_max_height(height + 150.);
-                    let saved = library
-                        .bookmarks
-                        .iter()
-                        .find(|b| b.origin.matches(&row.origin));
-                    let selected = saved.map(|b| folders.location(b));
-                    ui.heading(if saved.is_some() {
-                        "Move to folder"
-                    } else {
-                        "Bookmark in folder"
-                    });
-                    ui.add(egui::Label::new(&row.name).truncate())
-                        .on_hover_text(&row.name);
-                    let chosen = egui::ScrollArea::vertical()
-                        .max_height(height)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 3.;
-                            if busy {
-                                ui.disable();
-                            }
-                            if ui
-                                .add(
-                                    Button::selectable(selected == Some(UNFILED), "Unfiled")
-                                        .min_size(vec2(ui.available_width(), 30.)),
-                                )
-                                .clicked()
-                            {
-                                return Some(UNFILED);
-                            }
-                            options(ui, library, selected, &BTreeSet::new())
-                        })
-                        .inner;
-                    if let Some(id) = chosen {
-                        if Some(id) != selected {
-                            let mut next = library.clone();
-                            next.file_bookmark(row, id);
-                            updated = Some(next);
-                        }
-                        ui.close();
-                    }
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!busy, crate::primary(ui, "New folder"))
-                            .clicked()
-                        {
-                            let parent = selected.filter(|n| *n > UNFILED).unwrap_or(ALL);
-                            self.editor(library, None, parent, Some(row.clone()));
-                        }
-                        if ui.button("Cancel").clicked() {
-                            ui.close();
-                        }
-                    });
-                }
                 Dialog::Edit {
                     current,
                     parent,
@@ -667,7 +608,7 @@ impl Browser {
                     ui.spacing_mut().interact_size.y = 32.;
                     ui.horizontal(|ui| {
                         field_label(ui, "Parent folder");
-                        egui::ComboBox::from_id_salt("parent folder")
+                        crate::dropdown::Dropdown::from_id_salt("parent folder")
                             .width(ui.available_width())
                             .selected_text(if *parent == ALL {
                                 "Bookmarks".into()

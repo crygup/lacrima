@@ -179,6 +179,7 @@ fn path_target(path: &str) -> Option<usize> {
 #[derive(Default)]
 struct Group {
     targets: BTreeMap<usize, Kind>,
+    skin_conflicts: BTreeMap<usize, Vec<usize>>,
     error: Option<String>,
 }
 fn classify<'a>(name: &str, paths: impl Iterator<Item = &'a str>) -> Group {
@@ -267,21 +268,80 @@ fn classify<'a>(name: &str, paths: impl Iterator<Item = &'a str>) -> Group {
 }
 
 fn index(root: &Path, items: &[Mod]) -> Vec<Group> {
-    items
-        .iter()
-        .map(|m| {
-            let title = format!("{} {}", m.name, m.filename);
-            match deadlock::mod_folder(root, m)
-                .and_then(|dir| vpk::entries(&dir.join("pak_dir.vpk")))
-            {
-                Ok(files) => classify(&title, files.keys().map(String::as_str)),
-                Err(e) => Group {
-                    error: Some(e.to_string()),
-                    ..classify(&title, std::iter::empty())
-                },
+    let mut groups: Vec<Group> = Vec::with_capacity(items.len());
+    let mut owners = HashMap::<String, Vec<(usize, u32)>>::new();
+    for (i, item) in items.iter().enumerate() {
+        if !item.available() {
+            groups.push(Group::default());
+            continue;
+        }
+        let title = format!("{} {}", item.name, item.filename);
+        let files = deadlock::mod_folder(root, item)
+            .and_then(|dir| vpk::entries(&dir.join("pak_dir.vpk")));
+        let files = match files {
+            Ok(files) => files,
+            Err(e) => {
+                groups.push(Group { error: Some(e.to_string()), ..classify(&title, std::iter::empty()) });
+                continue;
             }
+        };
+        let mut group = classify(&title, files.keys().map(String::as_str));
+        // Track different replacements for the same hero asset. Compatible equipment
+        // and identical shared resources can stay enabled together.
+        for (path, crc) in files {
+            if Kind::path(&path) != Kind::Skin { continue; }
+            let Some(hero) = path_target(&tokens(&path)) else { continue };
+            if TARGETS[hero].tab != Tab::Heroes { continue; }
+            let versions = owners.entry(path).or_default();
+            for &(other, previous) in versions.iter() {
+                if previous == crc { continue; }
+                let peers = group.skin_conflicts.entry(hero).or_default();
+                if !peers.contains(&other) {
+                    peers.push(other);
+                    groups[other].skin_conflicts.entry(hero).or_default().push(i);
+                }
+            }
+            versions.push((i, crc));
+        }
+        groups.push(group);
+    }
+    groups
+}
+
+struct WearUndo {
+    profile: String,
+    hero: usize,
+    // Each flag was toggled. Undo only while every affected mod still has the expected value.
+    flags: Vec<(String, bool)>,
+}
+
+impl WearUndo {
+    fn wear(profile: &mut deadlock::Profile, hero: usize, selected: usize, peers: &[usize]) -> Self {
+        let mut flags = Vec::new();
+        for &i in std::iter::once(&selected).chain(peers) {
+            let item = &mut profile.mods[i];
+            let enable = i == selected;
+            if item.enabled != enable {
+                item.enabled = enable;
+                flags.push((item.folder.clone(), enable));
+            }
+        }
+        Self { profile: profile.name.clone(), hero, flags }
+    }
+
+    fn restore(&self, profile: &mut deadlock::Profile) {
+        for item in &mut profile.mods {
+            if let Some((_, expected)) = self.flags.iter().find(|(id, _)| *id == item.folder) {
+                item.enabled = !*expected;
+            }
+        }
+    }
+
+    fn matches(&self, profile: &deadlock::Profile) -> bool {
+        self.profile == profile.name && self.flags.iter().all(|(id, expected)| {
+            profile.mods.iter().any(|m| m.folder == *id && m.enabled == *expected)
         })
-        .collect()
+    }
 }
 
 #[derive(Default)]
@@ -292,6 +352,7 @@ pub struct Wardrobe {
     scene: Option<(usize, Arc<OnceLock<TextureHandle>>)>,
     pub(super) query: String,
     installed_only: bool,
+    wear_undo: Option<WearUndo>,
     source: Option<Vec<String>>,
     groups: Vec<Group>,
     art: Option<TextureHandle>,
@@ -460,10 +521,9 @@ impl Wardrobe {
         if ids.is_empty() {
             ui.weak("No matches. Try another search or turn off Installed only.");
         }
-        egui::ScrollArea::vertical()
+        crate::scroll::show(egui::ScrollArea::vertical()
             .id_salt(("wardrobe", self.tab))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .auto_shrink([false, false]), ui, |ui| {
                 let gap = ui.spacing().item_spacing.x;
                 let cols = ((ui.available_width() + gap) / (146. + gap))
                     .floor()
@@ -561,7 +621,7 @@ impl Wardrobe {
         let mut current = self.selected.unwrap();
         let mut area = ui.available_rect_before_wrap();
         if area.width() < 730. {
-            egui::ComboBox::from_id_salt("world picker")
+            crate::dropdown::Dropdown::from_id_salt("world picker")
                 .width(210.)
                 .selected_text(TARGETS[current].name)
                 .show_ui(ui, |ui| {
@@ -586,9 +646,8 @@ impl Wardrobe {
                     counts[i] += 1;
                 }
             }
-            egui::ScrollArea::vertical()
-                .id_salt("world choices")
-                .show(&mut menu, |ui| {
+            crate::scroll::show(egui::ScrollArea::vertical()
+                .id_salt("world choices"), &mut menu, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
                     for (i, t) in targets() {
                         let (row, r) =
@@ -844,7 +903,7 @@ impl Wardrobe {
             }
             ui.add_space(5.);
         } else if groups.len() > 1 {
-            egui::ComboBox::from_id_salt("hero category")
+            crate::dropdown::Dropdown::from_id_salt("hero category")
                 .width(rail)
                 .selected_text(self.category.unwrap().label())
                 .show_ui(ui, |ui| {
@@ -872,6 +931,8 @@ impl App {
         let state = &mut self.wardrobe;
         let profile = self.library.profile();
         ui.add_space(12.);
+        let preview_host = egui::Id::new(("wardrobe preview", self.library.active, state.tab, state.selected, state.category));
+        if self.skin_preview.show_page(ui, preview_host) { return; }
         let hero = state.selected.filter(|&i| TARGETS[i].tab == Tab::Heroes);
         if state.selected.is_some() {
             let back = if hero.is_some() { "Back to Heroes" } else { "Back to World" };
@@ -917,6 +978,7 @@ impl App {
         let subject = state.selected;
         let mut categories = BTreeMap::<Kind, Vec<usize>>::new();
         for (n, group) in state.groups.iter().enumerate() {
+            if !profile.mods[n].available() { continue; }
             let kind = subject.map_or_else(
                 || group.targets.is_empty().then_some(Kind::Other),
                 |i| group.targets.get(&i).copied(),
@@ -978,11 +1040,18 @@ impl App {
         self.installed_media.update(ui.ctx());
         let catalog = online::crygup_catalog();
         let mut toggle = None;
+        let mut wear = None;
+        let mut undo = false;
+        if state.wear_undo.as_ref().is_some_and(|s| !s.matches(profile)) {
+            state.wear_undo = None;
+        }
+        if state.wear_undo.as_ref().is_some_and(|s| Some(s.hero) == hero) {
+            undo = ui.add_enabled(!busy, egui::Button::new("Undo skin change")).clicked();
+        }
         let mut action = None;
-        egui::ScrollArea::vertical()
+        crate::scroll::show(egui::ScrollArea::vertical()
             .id_salt(("wardrobe details", subject))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .auto_shrink([false, false]), ui, |ui| {
                 for (kind, entries) in categories {
                     if subject.is_some() {
                         ui.horizontal(|ui| {
@@ -1018,12 +1087,14 @@ impl App {
                                     ui.set_min_width(ui.available_width());
                                     let top = ui.vertical(|ui| {
                                         let rect = online_view::grid_image(ui);
-                                        if own.is_some() || item.origin.is_some() {
+                                        let icon_id = crate::installed_icon_id(item, own,
+                                            self.installed_manifests.get(&item.folder).and_then(Option::as_ref));
+                                        if icon_id.is_some() || item.origin.is_some() {
                                             self.installed_media.paint_icon(
                                                 ui,
                                                 item,
                                                 rect,
-                                                own.is_some(),
+                                                icon_id,
                                             );
                                         } else if let Some(i) = subject {
                                             state.portrait(ui, i, rect.shrink(5.));
@@ -1065,9 +1136,9 @@ impl App {
                                             crate::mod_menu::menu(
                                                 ui,
                                                 &row,
-                                                &self.library.bookmarks,
-                                                &self.library.rules,
+                                                &self.library.bookmarks, &self.library.bookmark_folders, &self.library.rules, &self.modpacks.mine, item.origin.as_ref().and_then(|o|o.package.as_deref()),
                                                 busy,
+                                                true,
                                                 &mut action,
                                             );
                                         } else {
@@ -1104,12 +1175,41 @@ impl App {
                                                 .on_hover_text(msg);
                                         }
                                     });
+                                    if kind == Kind::Skin {
+                                        if let Some(hero) = hero
+                                            && let Some(peers) = group.skin_conflicts.get(&hero)
+                                            && (!item.enabled || peers.iter().any(|&p| profile.mods[p].enabled))
+                                        {
+                                            let button = ui.add_enabled(enabled, egui::Button::new("Wear this"));
+                                            if button.clicked() { wear = Some((n, hero)); }
+                                            button.on_hover_ui(|ui| {
+                                                ui.label("Enable this skin.");
+                                                for &p in peers.iter().filter(|&&p| profile.mods[p].enabled) {
+                                                    ui.label(format!("Turn off {}", profile.mods[p].name));
+                                                }
+                                            });
+                                        }
+                                        self.skin_preview.installed_details(ui, preview_host, self.library.install.as_deref(), &self.root, item);
+                                    }
                                 });
                         });
                     });
                 }
             });
-        if let Some(n) = toggle {
+        if undo {
+            if let Some(change) = &state.wear_undo {
+                let mut next = self.library.clone();
+                change.restore(&mut next.profiles[next.active]);
+                self.select_profile(next);
+                if self.notice.is_none() { self.wardrobe.wear_undo = None; }
+            }
+        } else if let Some((selected, hero)) = wear {
+            let mut next = self.library.clone();
+            let change = WearUndo::wear(&mut next.profiles[next.active], hero, selected,
+                &state.groups[selected].skin_conflicts[&hero]);
+            self.select_profile(next);
+            if self.notice.is_none() { self.wardrobe.wear_undo = Some(change); }
+        } else if let Some(n) = toggle {
             let mut next = self.library.clone();
             let m = &mut next.mods_mut()[n];
             m.enabled = !m.enabled;

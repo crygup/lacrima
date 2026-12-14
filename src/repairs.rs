@@ -81,7 +81,7 @@ fn owners<'a>(
     mut review: Option<&mut FileReview>,
 ) -> Result<Owners<'a>> {
     let mut owners = Owners::new();
-    for (i, m) in mods.iter().enumerate() {
+    for (i, m) in mods.iter().enumerate().filter(|(_, m)| m.available()) {
         if !m.enabled && review.is_none() {
             continue;
         }
@@ -248,6 +248,12 @@ pub struct FileReview {
     pub overlaps: BTreeMap<(usize, usize), Vec<String>>,
 }
 
+pub(crate) fn file_review(root: &Path, mods: &[Mod]) -> Result<FileReview> {
+    let mut review = FileReview::default();
+    owners(root, mods, Some(&mut review))?;
+    Ok(review)
+}
+
 enum State {
     Available(Vec<String>),
     Repaired(bool),
@@ -267,7 +273,7 @@ fn scan(root: &Path, game: &Path, mods: &[Mod]) -> Result<Findings> {
     let complete = !findings.files.broken.keys().any(|&i| mods[i].enabled);
     let installed = game.join("game/citadel/steam.inf").is_file() && !game.as_os_str().is_empty();
     let mut stock = native::Stock::default();
-    for (i, m) in mods.iter().enumerate() {
+    for (i, m) in mods.iter().enumerate().filter(|(_, m)| m.available()) {
         let folder = mod_folder(root, m)?;
         let broken = findings.files.broken.get(&i);
         if let Some(error) = broken {
@@ -309,7 +315,7 @@ fn scan(root: &Path, game: &Path, mods: &[Mod]) -> Result<Findings> {
                 State::Review(format!("Could not check this mod. {e}"))
             }
             Ok(check) if !check.unresolved.is_empty() => State::Review(format!(
-                "Game files changed. No safe repair is available. Test the mod or disable it until the author updates it.\n\n{}",
+                "The game updated a file this mod replaces. Check for a mod update or test it in game.\n\n{}",
                 path_list(&check.unresolved)
             )),
             Ok(check) if check.paths.is_empty() => continue,
@@ -353,6 +359,13 @@ impl Checks {
         self.found.states.contains_key(&item.folder)
     }
 
+    pub fn review_reason(&self, item: &Mod) -> Option<&str> {
+        match self.found.states.get(&item.folder)? {
+            State::Review(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
     pub fn issue(&self, item: &Mod) -> Option<&str> {
         match self.found.states.get(&item.folder)? {
             State::Available(_) => Some("Repair available"),
@@ -363,7 +376,7 @@ impl Checks {
     }
 
     pub fn control(&self, ui: &mut eframe::egui::Ui, item: &Mod, busy: bool) -> Option<Action> {
-        use eframe::egui::{Button, Popup};
+        use eframe::egui::Button;
         match self.found.states.get(&item.folder)? {
             State::Available(paths) => ui
                 .add_enabled(!busy, Button::new("Repair"))
@@ -391,7 +404,7 @@ impl Checks {
             }
             State::Review(reason) => {
                 let response = ui.button("Check mod").on_hover_text("Show repair details");
-                Popup::menu(&response).width(310.0).show(|ui| {
+                crate::dropdown::menu(&response).width(310.0).show(|ui| {
                     ui.add(eframe::egui::Label::new(reason).wrap());
                 });
                 None

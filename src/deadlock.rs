@@ -8,7 +8,6 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -27,6 +26,8 @@ pub(crate) const FIRST_MOD: usize = 4;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Mod {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modpacks: Vec<String>,
     pub folder: String,
     pub name: String,
     pub filename: String,
@@ -35,8 +36,23 @@ pub struct Mod {
     pub origin: Option<Origin>,
 }
 
+impl Mod {
+    pub fn available(&self) -> bool {
+        available_package(self.origin.as_ref(), &self.filename)
+    }
+}
+
+pub(crate) fn available_package(origin: Option<&Origin>, filename: &str) -> bool {
+    origin.is_none_or(Origin::available)
+        && !filename.eq_ignore_ascii_case("crygup's stat tracker.vpk")
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Profile {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pack_revisions: std::collections::BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub saved_modpacks: std::collections::BTreeMap<String, crate::modpacks::Pack>,
     #[serde(default, skip_serializing_if = "crate::performance::Graphics::is_default")]
     pub graphics: crate::performance::Graphics,
     #[serde(default, skip_serializing_if = "Autoexec::is_default")]
@@ -106,16 +122,13 @@ pub struct Library {
     pub auto_update_app: bool,
     #[serde(default = "default_theme", alias = "light_mode", deserialize_with = "read_theme")]
     pub theme: ThemePreference,
-    // Older builds can still read the base theme when a color theme is active.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tint: Option<crate::cloud::Theme>,
     pub install: Option<PathBuf>,
     pub profiles: Vec<Profile>,
     pub active: usize,
 }
 
 fn default_theme() -> ThemePreference {
-    ThemePreference::Dark
+    ThemePreference::System
 }
 
 fn read_theme<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<ThemePreference, D::Error> {
@@ -141,12 +154,13 @@ impl Default for Library {
             auto_update_app: false,
             bundled_installed: false,
             theme: default_theme(),
-            tint: None,
             bookmarks: Vec::new(),
             bookmark_folders: Default::default(),
             folder_styles: Default::default(),
             install: None,
             profiles: vec![Profile {
+                pack_revisions: Default::default(),
+                saved_modpacks: Default::default(),
                 graphics: Default::default(),
                 autoexec: Default::default(),
                 sounds: Default::default(),
@@ -189,12 +203,13 @@ pub(crate) fn read_library(file: File) -> Result<Library> {
             auto_update_app: false,
             bundled_installed: false,
             theme: default_theme(),
-            tint: None,
             bookmarks: Vec::new(),
             bookmark_folders: Default::default(),
             folder_styles: Default::default(),
             install,
             profiles: vec![Profile {
+                pack_revisions: Default::default(),
+                saved_modpacks: Default::default(),
                 graphics: Default::default(),
                 autoexec: Default::default(),
                 sounds: Default::default(),
@@ -235,14 +250,19 @@ pub fn open_library(root: &Path) -> Result<(File, Library)> {
         .profiles
         .iter()
         .flat_map(|p| &p.mods)
-        .filter(|m| m.origin.is_none() && (bundled(m, EDITOR) || bundled(m, STATUS)))
+        .filter(|m| bundled(m, STATUS) || bundled(m, EDITOR))
     {
         let folder = mod_folder(root, item)?;
         let path = folder.join("pak_dir.vpk");
+        let editor = bundled(item, EDITOR);
+        let legacy_size = if editor { 373_007 } else { 45_301 };
+        if item.origin.is_some() && !fs::metadata(&path).is_ok_and(|m| m.len() == legacy_size) {
+            continue;
+        }
         // Preserve customized packages. Upgrade only an exact previous bundled release.
-        let (previous_crcs, package): (&[u32], &[u8]) = if bundled(item, EDITOR) {
+        let (previous_crcs, package): (&[u32], &[u8]) = if editor {
             (
-                &[0xbbcc24d9, 0x11efbdb6],
+                &[0xbbcc24d9, 0x11efbdb6, 0xa35f263c, 0x72a13f99],
                 include_bytes!("../assets/lacrima-settings.vpk"),
             )
         } else {
@@ -251,9 +271,13 @@ pub fn open_library(root: &Path) -> Result<(File, Library)> {
                 include_bytes!("../assets/discord-status.vpk"),
             )
         };
-        if fs::read(&path)
-            .is_ok_and(|bytes| bytes != package && previous_crcs.contains(&crc32fast::hash(&bytes)))
-        {
+        if fs::read(&path).is_ok_and(|bytes| {
+            use sha2::{Digest, Sha256};
+            bytes != package
+                && ((item.origin.is_none() && previous_crcs.contains(&crc32fast::hash(&bytes)))
+                    || format!("{:x}", Sha256::digest(&bytes))
+                        == if editor { LEGACY_EDITOR_SHA256 } else { LEGACY_STATUS_SHA256 })
+        }) {
             let mut update = tempfile::NamedTempFile::new_in(&folder)?;
             update.write_all(package)?;
             update.persist(path)?;
@@ -265,7 +289,9 @@ pub fn open_library(root: &Path) -> Result<(File, Library)> {
 }
 
 pub const EDITOR: &str = "crygup's config editor";
+pub const LEGACY_EDITOR_SHA256: &str = "fc45a7fd7541a2042e817c189603710b4471d08330ab7c238022a11e4aaeedab";
 pub const STATUS: &str = "crygup's discord status";
+pub const LEGACY_STATUS_SHA256: &str = "ce744012ce3925dc2169a5d4bc67b49e64b3ea049060119c9997d83602de7212";
 const BUNDLES: [(&str, &[u8], bool); 2] = [
     (
         EDITOR,
@@ -299,6 +325,7 @@ fn add_bundles(root: &Path, profile: &mut Profile) -> Result<Vec<tempfile::TempD
             fs::write(folder.path().join("profile-settings.json"), b"{}")?;
         }
         profile.mods.push(Mod {
+            modpacks: Vec::new(),
             folder: folder
                 .path()
                 .file_name()
@@ -363,6 +390,7 @@ pub fn update_online(
     library: &mut Library,
     folder: &str,
     listing: &crate::online::Listing,
+    progress: &crate::transfer::Progress,
 ) -> Result<()> {
     let index = library
         .profile()
@@ -379,7 +407,7 @@ pub fn update_online(
         .or(local.as_ref())
         .filter(|origin| origin.matches(&listing.origin))
         .ok_or("The installed mod source changed.")?;
-    let download = crate::online::Download::fetch(listing.clone(), &[])?;
+    let download = crate::online::Download::fetch(listing.clone(), &[], progress)?;
     let selected = if let Some(package) = &origin.package {
         download.packages.iter().position(|path| path == package)
     } else {
@@ -396,7 +424,8 @@ pub fn update_online(
     .ok_or(
         "The author changed the package names. Choose the new package before replacing this mod.",
     )?;
-    let path = download.unpack(selected)?;
+    let path = download.unpack(selected, progress)?;
+    progress.installing()?;
     import_package(
         root,
         library,
@@ -406,14 +435,14 @@ pub fn update_online(
     )
 }
 
-pub fn reinstall(root: &Path, library: &mut Library, i: usize, local: Option<&Path>) -> Result<()> {
+pub fn reinstall(root: &Path, library: &mut Library, i: usize, local: Option<&Path>, progress: &crate::transfer::Progress) -> Result<()> {
     let item = library.profile().mods[i].clone();
     if vpk::files(&mod_folder(root, &item)?.join("pak_dir.vpk")).is_ok() {
         return Err("This package is readable again. Check the profile again.".into());
     }
     if let Some(origin) = &item.origin {
         let row = crate::online::Listing::from_origin(item.name.clone(), origin.clone());
-        return update_online(root, library, &item.folder, &row);
+        return update_online(root, library, &item.folder, &row, progress);
     }
     if let Some(path) = local {
         return import_package(root, library, path, None, Some(i));
@@ -430,23 +459,23 @@ pub fn reinstall(root: &Path, library: &mut Library, i: usize, local: Option<&Pa
         .iter()
         .find(|r| r.installed_as(&item))
         .ok_or("Choose the original VPK file.")?;
-    let d = crate::online::Download::fetch(row.clone(), &[])?;
+    let d = crate::online::Download::fetch(row.clone(), &[], progress)?;
+    let path = d.unpack(0, progress)?;
+    progress.installing()?;
     import_package(
         root,
         library,
-        &d.unpack(0)?,
+        &path,
         Some((&d.listing, &d.packages[0])),
         Some(i),
     )
 }
 
-fn import_package(
+pub(crate) fn stage_package(
     root: &Path,
-    library: &mut Library,
     path: &Path,
     online: Option<(&crate::online::Listing, &str)>,
-    replace: Option<usize>,
-) -> Result<()> {
+) -> Result<(tempfile::TempDir, Mod)> {
     let parts = vpk::files(path)?;
     let folder = tempfile::Builder::new().prefix("mod-").tempdir_in(root)?;
     for (source, suffix) in parts {
@@ -481,6 +510,7 @@ fn import_package(
         None => (name, filename, None),
     };
     let entry = Mod {
+        modpacks: Vec::new(),
         folder: folder
             .path()
             .file_name()
@@ -492,26 +522,43 @@ fn import_package(
         filename,
         origin,
     };
+    if !entry.available() {
+        return Err("This package is unavailable in this version of Lacrima.".into());
+    }
+    Ok((folder, entry))
+}
+
+fn import_package(
+    root: &Path,
+    library: &mut Library,
+    path: &Path,
+    online: Option<(&crate::online::Listing, &str)>,
+    replace: Option<usize>,
+) -> Result<()> {
+    let (folder, entry) = stage_package(root, path, online)?;
     let mut next = library.clone();
     let old = if let Some(index) = replace {
         let old = &next.profile().mods[index];
         let old_folder = mod_folder(root, old)?;
-        if old_folder.join("profile-settings.json").is_file() {
-            if vpk::files(&old_folder.join("pak_dir.vpk")).is_err() {
-                fs::copy(
-                    old_folder.join("profile-settings.json"),
-                    folder.path().join("profile-settings.json"),
-                )?;
-            } else if let Some(values) = crate::mod_config::export_choices(root, old)? {
-                crate::mod_config::import_choices(root, &entry, &values)?;
-            }
+        if vpk::files(&old_folder.join("pak_dir.vpk")).is_ok()
+            && let Some(values) = crate::mod_config::export_choices(root, old)?
+        {
+            crate::mod_config::import_choices(root, &entry, &values)?;
+        }
+        let config = folder.path().join("profile-settings.json");
+        if !config.is_file() && old_folder.join("profile-settings.json").is_file() {
+            fs::copy(old_folder.join("profile-settings.json"), config)?;
         }
         next.mods_mut()[index] = Mod {
+            modpacks: old.modpacks.clone(),
             enabled: old.enabled,
             ..entry
         };
         Some(old_folder)
     } else {
+        if vpk::config_sources(path)?.0.is_some() {
+            fs::write(folder.path().join("profile-settings.json"), b"{}")?;
+        }
         next.mods_mut().push(entry);
         None
     };
@@ -589,20 +636,17 @@ pub fn remove(root: &Path, library: &mut Library, index: usize) -> Result<()> {
 }
 
 pub fn steam_root() -> Option<PathBuf> {
-    let registry = Command::new("reg.exe")
-        .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
-        .creation_flags(0x08000000)
-        .output()
-        .ok();
-    registry
-        .and_then(|result| {
-            String::from_utf8_lossy(&result.stdout)
-                .lines()
-                .find_map(|line| {
-                    line.split_once("REG_SZ")
-                        .map(|(_, value)| PathBuf::from(value.trim()))
-                })
-        })
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::{core::w, Win32::System::Registry::{HKEY_CURRENT_USER, RegGetValueW, RRF_RT_REG_SZ}};
+    let mut path = vec![0u16; 32_768];
+    let mut bytes = (path.len() * size_of::<u16>()) as u32;
+    let result = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Valve\\Steam"), w!("SteamPath"),
+            RRF_RT_REG_SZ, std::ptr::null_mut(), path.as_mut_ptr().cast(), &mut bytes)
+    };
+    (result == 0)
+        .then(|| PathBuf::from(OsString::from_wide(path.split(|&c| c == 0).next().unwrap())))
+        .filter(|p| p.is_absolute())
         .filter(|path| path.join("steam.exe").is_file())
         .or_else(|| {
             env::var_os("ProgramFiles(x86)")
@@ -742,7 +786,7 @@ fn modded_gameinfo(original: &str) -> Result<String> {
     Ok(result)
 }
 
-fn runtime_path(root: &Path, install: &Path) -> Result<PathBuf> {
+pub(crate) fn runtime_path(root: &Path, install: &Path) -> Result<PathBuf> {
     let root_volume = root
         .canonicalize()?
         .components()
@@ -765,7 +809,7 @@ fn runtime_path(root: &Path, install: &Path) -> Result<PathBuf> {
 }
 
 // No profile means a vanilla session with the stock gameinfo and no addons.
-fn prepare(root: &Path, install: &Path, profile: Option<&Profile>) -> Result<PathBuf> {
+pub(crate) fn prepare(root: &Path, install: &Path, profile: Option<&Profile>) -> Result<(PathBuf, bool)> {
     let original_game = install.join("game");
     let original_citadel = original_game.join("citadel");
     let runtime = runtime_path(root, install)?;
@@ -827,14 +871,13 @@ fn prepare(root: &Path, install: &Path, profile: Option<&Profile>) -> Result<Pat
     }
     let Some(profile) = profile else {
         fs::copy(install.join(GAME_INFO), runtime.join(GAME_INFO))?;
-        return Ok(runtime);
+        return Ok((runtime, false));
     };
     let mut config = modded_gameinfo(&fs::read_to_string(install.join(GAME_INFO))?)?;
     profile.graphics.apply(&mut config)?;
     let addons = citadel.join("addons");
     fs::create_dir(&addons)?;
-    crate::sound::stage(install, &addons, &profile.sounds)?;
-    let enabled: Vec<_> = profile.mods.iter().filter(|m| m.enabled).cloned().collect();
+    let enabled: Vec<_> = profile.mods.iter().filter(|m| m.enabled && m.available()).cloned().collect();
 
     let repaired = crate::repairs::launch_files(root, install, &enabled)?;
     let mut resources = vpk::LaunchResources::default();
@@ -862,9 +905,14 @@ fn prepare(root: &Path, install: &Path, profile: Option<&Profile>) -> Result<Pat
         }
     }
     fs::write(runtime.join(GAME_INFO), config)?;
+    let tracker = crate::tracking::launch_endpoint(root);
+    if tracker.is_some() && !resources.friends_layout {
+        crate::tracking::stage_friends_layout(install, &addons, enabled.len() + FIRST_MOD)?;
+    }
     resources.stage(&addons)?;
-    crate::mod_config::stage(root, &addons, &enabled)?;
-    Ok(runtime)
+    let chat = crate::mod_config::stage(root, &addons, &enabled, tracker.as_deref(), &profile.autoexec)?;
+    crate::sound::stage(install, &addons, &profile.sounds, chat.muted)?;
+    Ok((runtime, chat.quick_chat))
 }
 
 fn copy_config(source: &Path, target: &Path) -> io::Result<()> {
@@ -935,14 +983,16 @@ pub(crate) fn start_game_locked(
         if running.steam.is_none() {
             return Err("Open Steam before you start this session.".into());
         }
-        let runtime = prepare(root, install, modded.then_some(profile))?;
+        let (runtime, quick_chat) = prepare(root, install, modded.then_some(profile))?;
         profile.autoexec.stage(&runtime)?;
         if processes()?.game.is_some() {
             return Err("Deadlock started while the session was being prepared. Close it and try again.".into());
         }
-        let log = root.join(crate::mod_config::GAME_LOG);
-        File::create(&log)?;
         let exe = runtime.join(GAME_EXE);
+        // Only modded preparation consumes pending game settings from GAME_LOG.
+        let log = if modded { root.join(crate::mod_config::GAME_LOG) }
+            else { runtime.join("vanilla-console.log") };
+        File::create(&log)?;
         let use_status = modded && uses_status(root, &profile.mods);
         let child = Command::new(&exe)
             .current_dir(exe.parent().unwrap())
@@ -951,6 +1001,12 @@ pub(crate) fn start_game_locked(
             .args(["-steam", "-condebug", "-con_logfile"])
             .arg(&log)
             .spawn()?;
+        if quick_chat {
+            Command::new(env::current_exe()?)
+                .args(["--quick-chat", &child.id().to_string()])
+                .arg(&log)
+                .spawn()?;
+        }
         if use_status {
             return Ok(Some((child.id(), log)));
         }

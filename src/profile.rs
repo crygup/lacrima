@@ -37,6 +37,7 @@ fn fetch_package(
     profile: &mut Profile,
     package: Package,
     remaining: &mut u64,
+    progress: &crate::transfer::Progress,
 ) -> Result<tempfile::TempDir> {
     let origin = package.origin.ok_or("Missing online mod source.")?;
     let listing = crate::online::Listing {
@@ -51,7 +52,7 @@ fn fetch_package(
         updated: None,
         downloads: 0,
     };
-    let download = crate::online::Download::fetch(listing, &[])?;
+    let download = crate::online::Download::fetch(listing, &[], progress)?;
     let candidates: Vec<_> = download
         .packages
         .iter()
@@ -66,7 +67,7 @@ fn fetch_package(
     if candidates.len() != 1 {
         return Err(format!("The source package for {} has changed.", package.name).into());
     }
-    let path = download.unpack(candidates[0].0)?;
+    let path = download.unpack(candidates[0].0, progress)?;
     let folder = tempfile::Builder::new().prefix("mod-").tempdir_in(root)?;
     for (src, suffix) in vpk::files(&path)? {
         *remaining = remaining
@@ -77,6 +78,7 @@ fn fetch_package(
     let mut origin = download.listing.origin;
     origin.installed_at = download.listing.updated.map(|t| t.timestamp());
     profile.mods.push(Mod {
+        modpacks: Vec::new(),
         folder: folder
             .path()
             .file_name()
@@ -99,6 +101,7 @@ pub fn fetch_saved(
     profile: &mut Profile,
     m: crate::cloud::Item,
     remaining: &mut u64,
+    progress: &crate::transfer::Progress,
 ) -> Result<tempfile::TempDir> {
     let mut origin = m.link.origin();
     let filename = m.package.rsplit('/').next().unwrap().to_string();
@@ -115,6 +118,7 @@ pub fn fetch_saved(
             settings: (!m.choices.is_empty()).then_some(m.choices),
         },
         remaining,
+        progress,
     )
     .map_err(|e| format!("{}: {e} Skip this mod and retry.", m.link.name).into())
 }
@@ -162,7 +166,7 @@ fn export_archive(
         mods: Vec::new(),
     };
     let mut size = 0;
-    for item in &profile.mods {
+    for item in profile.mods.iter().filter(|m| m.available()) {
         if share_local == Some(false) && item.origin.is_none() {
             continue;
         }
@@ -257,7 +261,7 @@ impl Incoming {
             download,
         })
     }
-    pub fn install(self, root: &Path, library: &mut Library, name: &str) -> Result<()> {
+    pub fn install(self, root: &Path, library: &mut Library, name: &str, progress: &crate::transfer::Progress) -> Result<()> {
         import_archive(
             root,
             library,
@@ -265,6 +269,7 @@ impl Incoming {
             self.download.is_some(),
             Some(name),
             Default::default(),
+            progress,
         )
     }
 }
@@ -273,7 +278,7 @@ pub fn duplicate(root: &Path, library: &mut Library, index: usize, name: &str) -
     let dir = tempfile::tempdir()?;
     let zip = dir.path().join("copy.zip");
     export(root, &library.profiles[index], &zip)?;
-    import_archive(root, library, &zip, false, Some(name), Some(index))
+    import_archive(root, library, &zip, false, Some(name), Some(index), &Default::default())
 }
 
 fn import_archive(
@@ -283,10 +288,13 @@ fn import_archive(
     shared: bool,
     name: Option<&str>,
     duplicate_of: Option<usize>,
+    progress: &crate::transfer::Progress,
 ) -> Result<()> {
     let mut zip = ZipArchive::new(File::open(source)?)?;
     let manifest = archive_manifest(&mut zip, shared)?;
     let mut profile = Profile {
+        pack_revisions: Default::default(),
+        saved_modpacks: Default::default(),
         graphics: Default::default(),
         autoexec: Default::default(),
         sounds: Default::default(),
@@ -295,10 +303,13 @@ fn import_archive(
     };
     // Launch settings are local. Never take commands from a file or share code.
     if let Some(index) = duplicate_of {
+        profile.pack_revisions = library.profiles[index].pack_revisions.clone();
         profile.graphics = library.profiles[index].graphics.clone();
         profile.autoexec = library.profiles[index].autoexec.clone();
         profile.sounds = library.profiles[index].sounds.clone();
     }
+    let mut pack_memberships = duplicate_of.into_iter()
+        .flat_map(|i| library.profiles[i].mods.iter().filter(|m| m.available()).map(|m| m.modpacks.clone()));
     let mut folders = Vec::new();
     let mut remaining = if shared {
         2 * 1024 * 1024 * 1024u64
@@ -306,8 +317,9 @@ fn import_archive(
         u64::MAX
     };
     for (index, package) in manifest.mods.into_iter().enumerate() {
+        if !deadlock::available_package(package.origin.as_ref(), &package.filename) { continue; }
         if shared && package.parts.is_empty() {
-            folders.push(fetch_package(root, &mut profile, package, &mut remaining)?);
+            folders.push(fetch_package(root, &mut profile, package, &mut remaining, progress)?);
             continue;
         }
         let Some((first, shards)) = package.parts.split_first() else {
@@ -342,6 +354,7 @@ fn import_archive(
             return Err("The VPK parts do not match the profile manifest.".into());
         }
         profile.mods.push(Mod {
+            modpacks: pack_memberships.next().unwrap_or_default(),
             folder: folder
                 .path()
                 .file_name()
@@ -361,6 +374,7 @@ fn import_archive(
     let mut next = library.clone();
     next.profiles.push(profile);
     next.active = next.profiles.len() - 1;
+    progress.installing()?;
     deadlock::save(root, &next)?;
     for folder in folders {
         let _ = folder.keep();

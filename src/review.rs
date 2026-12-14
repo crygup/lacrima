@@ -6,7 +6,7 @@ use crate::{
     repairs::FileReview,
     updates::Updates,
 };
-use eframe::egui::{self, Align, Context, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Context, Layout, Ui};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -92,20 +92,15 @@ fn keep_crygup(
 }
 
 fn block(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
-    let c = colors(ui);
-    egui::Frame::new()
-        .fill(c.base)
-        .corner_radius(6)
-        .inner_margin(12)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(label).size(15.).color(if label == "Error" {
-                c.error
-            } else {
-                c.accent
-            }));
-            body(ui);
-        });
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.;
+        if label == "Error" {
+            ui.colored_label(colors(ui).error, label);
+        } else {
+            ui.strong(label);
+        }
+        body(ui);
+    });
 }
 
 fn disable(ui: &mut Ui, mods: &[Mod], i: usize, fix: &mut Option<Fix>) {
@@ -124,10 +119,24 @@ fn disable(ui: &mut Ui, mods: &[Mod], i: usize, fix: &mut Option<Fix>) {
 }
 
 impl App {
-    pub(super) fn review_button(&mut self, ui: &mut Ui, size: egui::Vec2) {
-        if ui.add_sized(size, egui::Button::new("Review mods")).clicked() {
-            self.review.open();
-        }
+    pub(super) fn mod_tools_button(&mut self, ui: &mut Ui, size: egui::Vec2, busy: bool) {
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = size.y;
+            crate::dropdown::Dropdown::from_id_salt("mod tools")
+                .selected_text("Mod Tools")
+                .width(size.x)
+                .show_ui(ui, |ui| {
+                    crate::mod_menu::menu_style(ui, false);
+                    if ui.add(crate::mod_menu::row("Review Mods")).clicked() {
+                        self.review.open();
+                        ui.close();
+                    }
+                    if ui.add_enabled(!busy, crate::mod_menu::row("Restore points")).clicked() {
+                        self.open_restore_points();
+                        ui.close();
+                    }
+                });
+        });
     }
 
     pub(super) fn review_mods(&mut self, ctx: &Context, ui: &mut Ui, busy: bool) {
@@ -153,14 +162,15 @@ impl App {
                 }
             });
         }
-        if !self.review.open || self.install_choices.is_some() {
+        if !self.review.open || self.install_choices.is_some() || self.transfer.is_some() {
             return;
         }
         let mut fix = None;
         let dialog = crate::profile_modal(ctx, "mod review").show(ctx, |ui| {
             crate::profile_modal_size(ui);
             ui.spacing_mut().item_spacing.y = 8.;
-            ui.heading("Review mods");
+            let close = crate::dialog_heading(ui, "Review Mods");
+            ui.separator();
             if busy || pending {
                 ui.label(if busy { "Applying changes..." } else { "Checking mods..." });
             }
@@ -168,162 +178,162 @@ impl App {
                 ui.colored_label(c.muted, "Some online checks are unavailable. Saved requirements may be out of date.");
             }
             let height = (ctx.content_rect().height() - 250.).clamp(120., 650.);
-            let body = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
-                    if busy {
-                        ui.disable();
-                    }
-                    for (&i, error) in &files.broken {
-                        block(ui, "Error", |ui| {
-                            let m = &mods[i];
-                            ui.label(&m.name);
-                            ui.label(error);
-                            for (parent, _, target) in &deps {
-                                if *target == Some(i) {
-                                    ui.label(format!("Required by {}.", mods[*parent].name));
-                                }
+            crate::scroll::show(egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]), ui, |ui| {
+                if busy {
+                    ui.disable();
+                }
+                for (&i, error) in &files.broken {
+                    block(ui, "Error", |ui| {
+                        let m = &mods[i];
+                        ui.label(&m.name);
+                        ui.label(error);
+                        for (parent, _, target) in &deps {
+                            if *target == Some(i) {
+                                ui.label(format!("Required by {}.", mods[*parent].name));
                             }
-                            ui.horizontal_wrapped(|ui| {
-                                if (m.origin.is_some() || online::crygup_catalog().rows.iter().any(|r| r.installed_as(m))) && ui.add(primary(ui, "Reinstall")).clicked() {
-                                    fix = Some(Fix::Reinstall(i, false));
-                                }
-                                if m.origin.is_none() && ui.button("Choose VPK").clicked() {
-                                    fix = Some(Fix::Reinstall(i, true));
-                                }
-                                if m.enabled && ui.button("Disable").clicked() {
-                                    fix = Some(Fix::Toggle(vec![i], false));
-                                }
-                            });
-                        });
-                    }
-                    for &(parent, r, target) in missing() {
-                        block(ui, "Error", |ui| {
-                            ui.label(format!("{} requires {}.", mods[parent].name, r.name));
-                            if let Some(i) = target {
-                                ui.label("The required mod is disabled.");
-                                if ui.add(primary(ui, "Enable required mod")).clicked() {
-                                    fix = Some(Fix::Toggle(vec![i], true));
-                                }
-                            } else {
-                                ui.label("No linked copy in this profile. Check local mods before installing.");
-                                if ui.add(primary(ui, "Install required mod")).on_hover_text(format!("GameBanana mod {}", r.id)).clicked() {
-                                    fix = Some(Fix::Install(r.listing()));
-                                }
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if (m.origin.is_some() || online::crygup_catalog().rows.iter().any(|r| r.installed_as(m))) && ui.add(primary(ui, "Reinstall")).clicked() {
+                                fix = Some(Fix::Reinstall(i, false));
                             }
-                            if ui.button("Disable dependent mod").clicked() {
-                                fix = Some(Fix::Toggle(vec![parent], false));
+                            if m.origin.is_none() && ui.button("Choose VPK").clicked() {
+                                fix = Some(Fix::Reinstall(i, true));
+                            }
+                            if m.enabled && ui.button("Disable").clicked() {
+                                fix = Some(Fix::Toggle(vec![i], false));
                             }
                         });
-                    }
-                    if pairs > 0 {
-                        block(ui, "Possible conflict", |ui| {
-                            let mut pair = self
-                                .review
-                                .pair
-                                .filter(|p| files.overlaps.contains_key(p))
-                                .unwrap_or(*files.overlaps.first_key_value().unwrap().0);
-                            if pairs > 1 {
-                                let name = |(a, b): (usize, usize)| format!("{} + {}", mods[a].name, mods[b].name);
-                                egui::ComboBox::from_id_salt("conflicting pair")
-                                    .width(ui.available_width())
-                                    .truncate()
-                                    .selected_text(name(pair))
-                                    .show_ui(ui, |ui| {
-                                        for &p in files.overlaps.keys() {
-                                            ui.selectable_value(&mut pair, p, name(p));
-                                        }
-                                    });
+                    });
+                }
+                for &(parent, r, target) in missing() {
+                    block(ui, "Error", |ui| {
+                        ui.label(format!("{} requires {}.", mods[parent].name, r.name));
+                        if let Some(i) = target {
+                            ui.label("The required mod is disabled.");
+                            if ui.add(primary(ui, "Enable required mod")).clicked() {
+                                fix = Some(Fix::Toggle(vec![i], true));
                             }
-                            self.review.pair = Some(pair);
-                            let paths = &files.overlaps[&pair];
-                            let feature = match paths.as_slice() {
-                                [p] => match p.rsplit('/').next().unwrap_or("") {
-                                    "element_circular_progress.vxml_c" => "the ability charge display",
-                                    "citadel_hud_top_bar.vxml_c" => "the HUD top bar",
-                                    "friends_list.vxml_c" => "the friends list",
-                                    "citadel_ui_context_menu_player.vxml_c" => "the player menu",
-                                    "popup_settings.vxml_c" => "the settings menu",
-                                    "citadel_ui_build_selector.vcss_c" => "the build selector style",
-                                    _ => "the same file",
-                                },
-                                _ => "the same files",
-                            };
-                            ui.label(format!("Both mods replace {feature}. In Installed Mods, use Reorder mods to put the one you prefer first, or disable one below. Restart Deadlock to apply the change."));
-                            for i in [pair.0, pair.1] {
-                                disable(ui, mods, i, &mut fix);
-                                for (parent, _, target) in &deps {
-                                    if *target == Some(i) {
-                                        ui.colored_label(c.accent, format!("Required by {}.", mods[*parent].name));
-                                    }
-                                }
+                        } else {
+                            ui.label("No linked copy in this profile. Check local mods before installing.");
+                            if ui.add(primary(ui, "Install required mod")).on_hover_text(format!("GameBanana mod {}", r.id)).clicked() {
+                                fix = Some(Fix::Install(r.listing()));
                             }
-                            ui.collapsing(format!("Shared files ({})", paths.len()), |ui| {
-                                for path in paths.iter().take(100) {
-                                    ui.add(egui::Label::new(path).wrap());
-                                }
-                                if paths.len() > 100 {
-                                    ui.label("Showing the first 100 files.");
-                                }
-                            });
-                        });
-                        if !pending && !self.updates.offline && pairs > 1 {
-                            let list = keep_crygup(mods, files, &deps);
-                            if !list.is_empty() {
-                                block(ui, "Keep crygup's mods enabled", |ui| {
-                                    ui.label("Disable these mods to clear all listed overlaps.");
-                                    for &i in &list {
-                                        ui.label(&mods[i].name);
-                                    }
-                                    if ui.add(primary(ui, "Disable listed mods")).clicked() {
-                                        fix = Some(Fix::Toggle(list, false));
+                        }
+                        if ui.button("Disable dependent mod").clicked() {
+                            fix = Some(Fix::Toggle(vec![parent], false));
+                        }
+                    });
+                }
+                if pairs > 0 {
+                    block(ui, "Possible conflict", |ui| {
+                        let mut pair = self
+                            .review
+                            .pair
+                            .filter(|p| files.overlaps.contains_key(p))
+                            .unwrap_or(*files.overlaps.first_key_value().unwrap().0);
+                        if pairs > 1 {
+                            let name = |(a, b): (usize, usize)| format!("{} + {}", mods[a].name, mods[b].name);
+                            crate::dropdown::Dropdown::from_id_salt("conflicting pair")
+                                .width(ui.available_width())
+                                .truncate()
+                                .selected_text(name(pair))
+                                .show_ui(ui, |ui| {
+                                    for &p in files.overlaps.keys() {
+                                        ui.selectable_value(&mut pair, p, name(p));
                                     }
                                 });
+                        }
+                        self.review.pair = Some(pair);
+                        let paths = &files.overlaps[&pair];
+                        let feature = match paths.as_slice() {
+                            [p] => match p.rsplit('/').next().unwrap_or("") {
+                                "element_circular_progress.vxml_c" => "the ability charge display",
+                                "citadel_hud_top_bar.vxml_c" => "the HUD top bar",
+                                "friends_list.vxml_c" => "the friends list",
+                                "citadel_ui_context_menu_player.vxml_c" => "the player menu",
+                                "popup_settings.vxml_c" => "the settings menu",
+                                "citadel_ui_build_selector.vcss_c" => "the build selector style",
+                                _ => "the same file",
+                            },
+                            _ => "the same files",
+                        };
+                        ui.label(format!("Both mods replace {feature}. In Installed Mods, use Reorder mods to put the one you prefer first, or disable one below. Restart Deadlock to apply the change."));
+                        for i in [pair.0, pair.1] {
+                            disable(ui, mods, i, &mut fix);
+                            for (parent, _, target) in &deps {
+                                if *target == Some(i) {
+                                    ui.colored_label(c.accent, format!("Required by {}.", mods[*parent].name));
+                                }
                             }
                         }
-                    }
-                    for (folder, row) in &self.updates.available {
-                        if files.broken.keys().any(|&i| mods[i].folder == *folder) {
-                            continue;
-                        }
-                        block(ui, "Update available", |ui| {
-                            ui.label(&row.name);
-                            if ui.add(primary(ui, "Update mod")).clicked() {
-                                fix = Some(Fix::Update(folder.clone(), row.clone()));
+                        ui.collapsing(format!("Shared files ({})", paths.len()), |ui| {
+                            for path in paths.iter().take(100) {
+                                ui.add(egui::Label::new(path).wrap());
+                            }
+                            if paths.len() > 100 {
+                                ui.label("Showing the first 100 files.");
                             }
                         });
+                    });
+                    if !pending && !self.updates.offline && pairs > 1 {
+                        let list = keep_crygup(mods, files, &deps);
+                        if !list.is_empty() {
+                            block(ui, "Keep crygup's mods enabled", |ui| {
+                                ui.label("Disable these mods to clear all listed overlaps.");
+                                for &i in &list {
+                                    ui.label(&mods[i].name);
+                                }
+                                if ui.add(primary(ui, "Disable listed mods")).clicked() {
+                                    fix = Some(Fix::Toggle(list, false));
+                                }
+                            });
+                        }
                     }
-                    let mut repair_issue = false;
-                    for item in mods {
-                        if let Some(label) = self.repairs.issue(item) {
-                            repair_issue = true;
-                            block(ui, label, |ui| {
-                                ui.label(&item.name);
+                }
+                for (folder, row) in &self.updates.available {
+                    if files.broken.keys().any(|&i| mods[i].folder == *folder) {
+                        continue;
+                    }
+                    block(ui, "Update available", |ui| {
+                        ui.label(&row.name);
+                        if ui.add(primary(ui, "Update mod")).clicked() {
+                            fix = Some(Fix::Update(folder.clone(), row.clone()));
+                        }
+                    });
+                }
+                let mut repair_issue = false;
+                for item in mods {
+                    if let Some(label) = self.repairs.issue(item) {
+                        repair_issue = true;
+                        block(ui, &item.name, |ui| {
+                            if let Some(detail) = self.repairs.review_reason(item) {
+                                ui.weak(detail);
+                            } else {
+                                ui.weak(label);
                                 if let Some(action) = self.repairs.control(ui, item, busy) {
                                     fix = Some(Fix::Repair(action));
                                 }
-                            });
-                        }
+                            }
+                        });
                     }
-                    if !pending && !busy && !repair_issue && pairs == 0 && errors == 0 && self.updates.available.is_empty() {
-                        ui.label("No issues found in the files and requirements checked.");
-                    }
-                    if let Some((message, true)) = &self.notice {
-                        ui.colored_label(c.error, message);
-                    }
-                })
+                }
+                if !pending && !busy && !repair_issue && pairs == 0 && errors == 0 && self.updates.available.is_empty() {
+                    ui.label("No issues found with mods");
+                }
+                if let Some(notice) = &self.notice && notice.error {
+                    ui.colored_label(c.error, &notice.text);
+                }
             });
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!busy && !pending, egui::Button::new("Check again")).clicked() {
+                if ui.add_enabled(!busy && !pending, primary(ui, "Check again")).clicked() {
                     fix = Some(Fix::Refresh);
                 }
                 if !self.review.undo.is_empty() && ui.add_enabled(!busy, egui::Button::new("Undo switches")).clicked() {
                     fix = Some(Fix::Undo);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.button("Close").clicked()).inner
-            })
-            .inner
+            });
+            close
         });
         if dialog.inner || dialog.should_close() {
             self.review.open = false;
@@ -371,7 +381,7 @@ impl App {
                 self.review.undo.clear();
                 let root = self.root.clone();
                 let mut next = self.library.clone();
-                self.start(ctx, move || {
+                self.start_transfer(ctx, move |progress| {
                     match action {
                         Fix::Reinstall(i, choose) => {
                             let path = if choose {
@@ -386,10 +396,11 @@ impl App {
                             } else {
                                 None
                             };
-                            deadlock::reinstall(&root, &mut next, i, path.as_deref())
+                            deadlock::reinstall(&root, &mut next, i, path.as_deref(), &progress)
                         }
                         Fix::Update(folder, row) => {
-                            deadlock::update_online(&root, &mut next, &folder, &row)
+                            crate::recovery::capture(&root,next.profile(),"Before mod update").map_err(|e| e.to_string())?;
+                            deadlock::update_online(&root, &mut next, &folder, &row, &progress)
                         }
                         _ => unreachable!(),
                     }
