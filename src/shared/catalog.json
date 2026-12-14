@@ -12,6 +12,12 @@
     "description": "Show your game activity on Discord with invite support."
   },
   {
+    "id": "chat_tools",
+    "name": "crygup's chat tools",
+    "category": "Social",
+    "description": "Choose which chat channels to mute, show image links and emoji, and keep more chat history."
+  },
+  {
     "id": "vindicta_crosshair",
     "name": "crygup's vindicta crosshair",
     "category": "Crosshair",

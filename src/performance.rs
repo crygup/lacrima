@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-#[path = "../site/src/presets.rs"]
+#[path = "shared/presets.rs"]
 mod presets;
 pub use presets::PARTICLE_LIGHTS;
 use presets::{COMMUNITY, Entry, STANDARD};
@@ -17,7 +17,7 @@ pub struct Catalog {
 impl Default for Catalog {
     fn default() -> Self {
         Self {
-            entries: presets::parse(include_bytes!("../site/presets.json"))
+            entries: presets::parse(include_bytes!("shared/presets.json"))
                 .expect("bundled presets"),
             pending: None,
             offline: false,

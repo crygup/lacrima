@@ -36,6 +36,8 @@ impl Entry {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Release {
+    #[serde(default)]
+    pub bytes: Option<u64>,
     pub updated: i64,
     pub sha256: String,
     pub info: Entry,
