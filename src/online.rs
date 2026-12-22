@@ -22,19 +22,24 @@ pub(crate) mod preview_index;
 const CRYGUP_URL: &str = "https://lacrima.crygup.com/assets/mods/";
 pub const BUILD_TOOLS_FILE: &str = "crygup's build tools.vpk";
 
+pub(crate) fn installed_hash(root: &Path, item: &Mod) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let file = File::open(crate::deadlock::mod_folder(root, item).ok()?.join("pak_dir.vpk")).ok()?;
+    let size = file.metadata().ok()?.len();
+    if size > catalog::MAX_PACKAGE {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let read = io::copy(&mut file.take(size + 1), &mut hash).ok()?;
+    (read == size).then(|| format!("{:x}", hash.finalize()))
+}
+
 // Early local installs have no origin. Only exact published copies qualify for an update.
 pub fn local_build_tools(root: &Path, item: &Mod) -> Option<Origin> {
-    use sha2::{Digest, Sha256};
     if item.origin.is_some() || item.filename != BUILD_TOOLS_FILE {
         return None;
     }
-    let file = File::open(crate::deadlock::mod_folder(root, item).ok()?.join("pak_dir.vpk")).ok()?;
-    if file.metadata().ok()?.len() > catalog::MAX_PACKAGE {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(catalog::MAX_PACKAGE + 1).read_to_end(&mut bytes).ok()?;
-    let installed = match format!("{:x}", Sha256::digest(&bytes)).as_str() {
+    let installed = match installed_hash(root, item)?.as_str() {
         "4565da49855dd4fde50530e9aad728c3f31ffb6402185bc0b3962c952fe883d4" => 1796422110,
         "1f546520c6cc15df9221849904af4787727d6f238493471133459abe8e81dadb" => 1796508204,
         _ => return None,
@@ -1296,15 +1301,28 @@ fn requirements(data: &serde_json::Value) -> Vec<Required> {
     found
 }
 
-pub fn release_info(
-    origin: &Origin,
-    check_requirements: bool,
-) -> Result<(Option<i64>, Option<Vec<Required>>)> {
+#[derive(Default)]
+pub struct ReleaseInfo {
+    pub updated: Option<i64>,
+    pub required: Option<Vec<Required>>,
+    pub sha256: Option<String>,
+}
+
+pub fn release_info(origin: &Origin) -> Result<ReleaseInfo> {
     if origin.site == Site::Crygup {
-        return Ok((Some(crygup_release(checked_id(origin)?)?.updated), Some(vec![])));
+        let release = crygup_release(checked_id(origin)?)?;
+        return Ok(ReleaseInfo {
+            updated: Some(release.updated),
+            required: Some(vec![]),
+            sha256: Some(release.sha256),
+        });
     }
     let record = community_record(&mut origin.clone(), None)?;
-    Ok((record.updated, check_requirements.then(|| requirements(&record.data))))
+    Ok(ReleaseInfo {
+        updated: record.updated,
+        required: Some(requirements(&record.data)),
+        sha256: None,
+    })
 }
 
 pub fn details(listing: &Listing) -> Result<Details> {

@@ -1,5 +1,5 @@
 use crate::{
-    deadlock::{self, Mod},
+    deadlock::{self, Library},
     online::{self, Listing},
 };
 use std::{
@@ -11,11 +11,50 @@ use std::{
 pub type Available = Vec<(String, Listing)>;
 type Requirements = std::collections::BTreeMap<String, Vec<online::Required>>;
 
+struct VerifiedVersion {
+    folder: String,
+    id: String,
+    previous: Option<i64>,
+    updated: i64,
+}
+
+struct Scan {
+    available: Available,
+    requirements: Requirements,
+    offline: bool,
+    verified: Vec<VerifiedVersion>,
+}
+
+// Apply only to the installation the worker checked. It may have been replaced in the meantime.
+fn save_verified(root: &Path, library: &mut Library, versions: Vec<VerifiedVersion>) -> crate::vpk::Result<()> {
+    if versions.is_empty() {
+        return Ok(());
+    }
+    let mut next = library.clone();
+    let mut changed = false;
+    for version in versions {
+        if let Some(item) = next.mods_mut().iter_mut().find(|m| m.folder == version.folder)
+            && let Some(origin) = &mut item.origin
+            && origin.site == online::Site::Crygup
+            && origin.id == version.id
+            && origin.installed_at == version.previous
+        {
+            origin.installed_at = Some(version.updated);
+            changed = true;
+        }
+    }
+    if changed {
+        deadlock::save(root, &next)?;
+        *library = next;
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct Updates {
     folders: Vec<String>,
     checked: Option<Instant>,
-    pending: Option<mpsc::Receiver<(Available, Requirements, bool)>>,
+    pending: Option<mpsc::Receiver<Scan>>,
     pub requirements: Requirements,
     pub offline: bool,
     pub available: Available,
@@ -36,8 +75,8 @@ impl Updates {
     pub fn refresh(&mut self) {
         self.checked = None;
     }
-    pub fn check(&mut self, root: &Path, mods: &[Mod], ctx: &eframe::egui::Context) {
-        let folders = mods
+    pub fn check(&mut self, root: &Path, library: &mut Library, ctx: &eframe::egui::Context) -> crate::vpk::Result<()> {
+        let folders = library.profile().mods
             .iter()
             .filter(|m| m.available() && (m.origin.is_some() || m.filename == online::BUILD_TOOLS_FILE))
             .map(|m| &m.folder);
@@ -49,7 +88,7 @@ impl Updates {
         }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
-                Ok((found, requirements, offline)) => {
+                Ok(Scan { available: found, requirements, offline, verified }) => {
                     self.requirements = requirements;
                     self.offline = offline;
                     if self
@@ -62,6 +101,7 @@ impl Updates {
                     }
                     self.available = found;
                     self.pending = None;
+                    save_verified(root, library, verified)?;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -73,12 +113,12 @@ impl Updates {
                 .checked
                 .is_some_and(|time| time.elapsed() < Duration::from_secs(600))
         {
-            return;
+            return Ok(());
         }
         self.checked = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        let mods: Vec<_> = mods.iter().filter(|m| m.available()).cloned().collect();
+        let mods: Vec<_> = library.profile().mods.iter().filter(|m| m.available()).cloned().collect();
         let root = root.to_owned();
         let ctx = ctx.clone();
         let previous = self.available.clone();
@@ -86,10 +126,12 @@ impl Updates {
             let mut result = Vec::new();
             let mut requirements = Requirements::new();
             let mut offline = false;
+            let mut verified = Vec::new();
             for item in mods {
                 let local = online::local_build_tools(&root, &item);
                 let Some(origin) = item.origin.as_ref().or(local.as_ref()) else { continue };
-                let (release, required) = online::release_info(origin, true).unwrap_or_default();
+                let online::ReleaseInfo { updated: release, required, sha256 } =
+                    online::release_info(origin).unwrap_or_default();
                 offline |= required.is_none() || release.is_none();
                 if let Ok(folder) = deadlock::mod_folder(&root, &item) {
                     let path = folder.join("requirements.json");
@@ -120,6 +162,21 @@ impl Updates {
                         continue;
                     }
                 };
+                // Manual replacements and bundled updates can leave an old install date behind.
+                if origin.installed_at != Some(release)
+                    && let Some(expected) = sha256
+                    && online::installed_hash(&root, &item).as_deref() == Some(expected.as_str())
+                {
+                    if item.origin.is_some() {
+                        verified.push(VerifiedVersion {
+                            folder: item.folder,
+                            id: origin.id.clone(),
+                            previous: origin.installed_at,
+                            updated: release,
+                        });
+                    }
+                    continue;
+                }
                 let baseline = origin.installed_at.or_else(|| {
                     // Older installs only recorded the local package copy time.
                     let folder = deadlock::mod_folder(&root, &item).ok()?;
@@ -141,8 +198,9 @@ impl Updates {
                     ));
                 }
             }
-            let _ = tx.send((result, requirements, offline));
+            let _ = tx.send(Scan { available: result, requirements, offline, verified });
             ctx.request_repaint();
         });
+        Ok(())
     }
 }

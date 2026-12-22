@@ -2565,7 +2565,11 @@ impl eframe::App for App {
         self.online.set_hide_nsfw(self.library.hide_nsfw);
         self.mouse_navigation(ctx);
         self.footer(ctx, busy);
-        self.updates.check(&self.root, &self.library.profile().mods, ctx);
+        if self.work.is_none()
+            && let Err(error) = self.updates.check(&self.root, &mut self.library, ctx)
+        {
+            self.notice = Some(Notice::new(format!("Could not save mod versions. {error}"), true));
+        }
         self.sidebar(ctx, busy, running);
         self.account_view(ctx, busy);
         let busy = self.work.is_some();
