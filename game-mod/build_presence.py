@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT.parent / "deadlock-mods"))
+sys.path.insert(0, str(ROOT.parent / "deadlock-mod-tools"))
 from panorama import compile_layout, resource, resource_blocks, write_vpk
 
 def build(game, viewer, compiler, artwork):
