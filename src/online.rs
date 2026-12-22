@@ -1709,10 +1709,10 @@ impl Download {
         {
             return Err("The mod download failed verification.".into());
         }
-        // A reinstall from the old catalog must not bring automatic party-code copies back.
+        // Keep known obsolete catalog releases from downgrading bundled mods.
         if listing.origin.id == "discord_status" && release.sha256 == crate::deadlock::LEGACY_STATUS_SHA256 {
             fs::write(work.path().join("download"), include_bytes!("../assets/discord-status.vpk"))?;
-        } else if listing.origin.id == "config_editor" && release.sha256 == crate::deadlock::LEGACY_EDITOR_SHA256 {
+        } else if listing.origin.id == "config_editor" && crate::deadlock::LEGACY_EDITOR_HASHES.contains(&release.sha256.as_str()) {
             fs::write(work.path().join("download"), include_bytes!("../assets/lacrima-settings.vpk"))?;
         }
         listing.updated = chrono::DateTime::from_timestamp(release.updated, 0);

@@ -255,8 +255,8 @@ pub fn open_library(root: &Path) -> Result<(File, Library)> {
         let folder = mod_folder(root, item)?;
         let path = folder.join("pak_dir.vpk");
         let editor = bundled(item, EDITOR);
-        let legacy_size = if editor { 373_007 } else { 45_301 };
-        if item.origin.is_some() && !fs::metadata(&path).is_ok_and(|m| m.len() == legacy_size) {
+        let legacy_sizes: &[u64] = if editor { &[373_007, 395_690] } else { &[45_301] };
+        if item.origin.is_some() && !fs::metadata(&path).is_ok_and(|m| legacy_sizes.contains(&m.len())) {
             continue;
         }
         // Preserve customized packages. Upgrade only an exact previous bundled release.
@@ -275,8 +275,10 @@ pub fn open_library(root: &Path) -> Result<(File, Library)> {
             use sha2::{Digest, Sha256};
             bytes != package
                 && ((item.origin.is_none() && previous_crcs.contains(&crc32fast::hash(&bytes)))
-                    || format!("{:x}", Sha256::digest(&bytes))
-                        == if editor { LEGACY_EDITOR_SHA256 } else { LEGACY_STATUS_SHA256 })
+                    || {
+                        let hash = format!("{:x}", Sha256::digest(&bytes));
+                        if editor { LEGACY_EDITOR_HASHES.contains(&hash.as_str()) } else { hash == LEGACY_STATUS_SHA256 }
+                    })
         }) {
             let mut update = tempfile::NamedTempFile::new_in(&folder)?;
             update.write_all(package)?;
@@ -289,7 +291,10 @@ pub fn open_library(root: &Path) -> Result<(File, Library)> {
 }
 
 pub const EDITOR: &str = "crygup's config editor";
-pub const LEGACY_EDITOR_SHA256: &str = "fc45a7fd7541a2042e817c189603710b4471d08330ab7c238022a11e4aaeedab";
+pub const LEGACY_EDITOR_HASHES: &[&str] = &[
+    "fc45a7fd7541a2042e817c189603710b4471d08330ab7c238022a11e4aaeedab",
+    "7fc1f11af89ea99a52f9a4da5c4f5a9d6abbe4178543814d8a8355cdb0d40c79",
+];
 pub const STATUS: &str = "crygup's discord status";
 pub const LEGACY_STATUS_SHA256: &str = "ce744012ce3925dc2169a5d4bc67b49e64b3ea049060119c9997d83602de7212";
 const BUNDLES: [(&str, &[u8], bool); 2] = [
