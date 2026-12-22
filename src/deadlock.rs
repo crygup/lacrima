@@ -865,6 +865,12 @@ pub(crate) fn prepare(root: &Path, install: &Path, profile: Option<&Profile>) ->
             fs::copy(entry.path(), target)?;
         }
     }
+    // Deadlock may download via the first Game search path and decompress via
+    // the normal citadel path. Both must survive a runtime rebuild.
+    let replays = original_citadel.join("replays");
+    fs::create_dir_all(&replays)?;
+    junction::create(&replays, citadel.join("replays"))?;
+
     let stock_cfg = original_citadel.join("cfg");
     if stock_cfg.is_dir() {
         copy_config(&stock_cfg, &citadel.join("cfg"))?;
@@ -877,6 +883,7 @@ pub(crate) fn prepare(root: &Path, install: &Path, profile: Option<&Profile>) ->
     profile.graphics.apply(&mut config)?;
     let addons = citadel.join("addons");
     fs::create_dir(&addons)?;
+    junction::create(&replays, addons.join("replays"))?;
     let enabled: Vec<_> = profile.mods.iter().filter(|m| m.enabled && m.available()).cloned().collect();
 
     let repaired = crate::repairs::launch_files(root, install, &enabled)?;

@@ -30,7 +30,13 @@ pub(super) fn sources(cache: &Path, replays: &[PathBuf]) -> Vec<PathBuf> {
             }
         }
     }
-    for files in replays.iter().filter_map(|dir| fs::read_dir(dir).ok()) {
+    // The runtime replay junction and Steam normally point to the same files.
+    let mut visited = std::collections::HashSet::new();
+    for dir in replays {
+        if !visited.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())) {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(dir) else { continue };
         paths.extend(
             files
                 .flatten()
